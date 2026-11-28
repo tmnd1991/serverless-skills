@@ -1,0 +1,2 @@
+region            = "eu-west-1"
+lwa_layer_version = 30 # check https://github.com/awslabs/aws-lambda-web-adapter#readme

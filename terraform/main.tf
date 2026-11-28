@@ -1,0 +1,118 @@
+locals {
+  lwa_layer_arn = "arn:aws:lambda:${var.region}:753240598075:layer:LambdaAdapterLayerArm64:${var.lwa_layer_version}"
+}
+
+# --- Artifact -----------------------------------------------------------------
+
+check "dist_built" {
+  assert {
+    condition     = fileexists("${var.dist_dir}/bootstrap")
+    error_message = "${var.dist_dir}/bootstrap not found: run scripts/build.sh first."
+  }
+}
+
+data "archive_file" "lambda" {
+  type        = "zip"
+  source_dir  = var.dist_dir
+  output_path = "${path.module}/build/${var.function_name}.zip"
+}
+
+# --- Auth token -----------------------------------------------------------------
+
+resource "random_password" "bearer" {
+  length  = 48
+  special = false
+}
+
+# --- IAM ------------------------------------------------------------------------
+
+data "aws_iam_policy_document" "assume" {
+  statement {
+    actions = ["sts:AssumeRole"]
+    principals {
+      type        = "Service"
+      identifiers = ["lambda.amazonaws.com"]
+    }
+  }
+}
+
+resource "aws_iam_role" "lambda" {
+  name               = "${var.function_name}-role"
+  assume_role_policy = data.aws_iam_policy_document.assume.json
+}
+
+resource "aws_iam_role_policy_attachment" "basic" {
+  role       = aws_iam_role.lambda.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+# --- Logs -----------------------------------------------------------------------
+
+resource "aws_cloudwatch_log_group" "lambda" {
+  name              = "/aws/lambda/${var.function_name}"
+  retention_in_days = var.log_retention_days
+}
+
+# --- Function -------------------------------------------------------------------
+
+resource "aws_lambda_function" "server" {
+  function_name    = var.function_name
+  role             = aws_iam_role.lambda.arn
+  runtime          = "provided.al2023"
+  architectures    = ["arm64"]
+  handler          = "bootstrap"
+  filename         = data.archive_file.lambda.output_path
+  source_code_hash = data.archive_file.lambda.output_base64sha256
+  memory_size      = var.memory_size
+  timeout          = var.timeout
+  layers           = [local.lwa_layer_arn]
+
+  environment {
+    variables = {
+      # LWA: the app (bootstrap) listens on this port; LWA proxies to it.
+      AWS_LWA_PORT                 = "8080"
+      PORT                         = "8080"
+      AWS_LWA_READINESS_CHECK_PATH = "/healthz"
+      SKILLS_DIR                   = "/var/task/skills"
+      MCP_BEARER_TOKEN             = random_password.bearer.result
+      MCP_ALLOWED_HOSTS            = var.allowed_hosts
+      RUST_LOG                     = var.log_level
+    }
+  }
+
+  logging_config {
+    log_format = "Text"
+    log_group  = aws_cloudwatch_log_group.lambda.name
+  }
+
+  depends_on = [
+    aws_iam_role_policy_attachment.basic,
+    aws_cloudwatch_log_group.lambda,
+  ]
+}
+
+# --- Function URL ---------------------------------------------------------------
+
+resource "aws_lambda_function_url" "server" {
+  function_name      = aws_lambda_function.server.function_name
+  authorization_type = "NONE" # protected by the bearer token in the app
+  invoke_mode        = "BUFFERED"
+}
+
+# Terraform (unlike the console) does not add the resource policy that a public
+# Function URL needs. AWS requires both permissions for authorization_type NONE.
+resource "aws_lambda_permission" "url_invoke_url" {
+  statement_id           = "FunctionURLAllowPublicAccess"
+  action                 = "lambda:InvokeFunctionUrl"
+  function_name          = aws_lambda_function.server.function_name
+  principal              = "*"
+  function_url_auth_type = "NONE"
+}
+
+resource "aws_lambda_permission" "url_invoke_function" {
+  statement_id             = "FunctionURLAllowInvokeAction"
+  action                   = "lambda:InvokeFunction"
+  function_name            = aws_lambda_function.server.function_name
+  principal                = "*"
+  invoked_via_function_url = true
+}

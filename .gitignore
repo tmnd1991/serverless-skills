@@ -1,0 +1,9 @@
+/target
+/dist
+terraform/.terraform/
+terraform/*.tfstate
+terraform/*.tfstate.*
+terraform/*.tfplan
+terraform/build/
+terraform/.terraform.lock.hcl
+terraform/terraform.tfvars
