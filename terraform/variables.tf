@@ -20,9 +20,48 @@ variable "lwa_layer_version" {
 }
 
 variable "dist_dir" {
-  description = "Directory produced by scripts/build.sh (bootstrap + skills/)."
+  description = "Directory produced by scripts/build.sh (bootstrap, plus skills/ in bundled mode)."
   type        = string
   default     = "../dist"
+}
+
+variable "skills_source" {
+  description = <<-EOT
+    Where the server loads skills from:
+    "bundled" — dist/skills inside the Lambda zip (redeploy to change them);
+    "s3"      — a skills.tar.gz in an S3 bucket created here, fetched on cold
+                start and re-checked every skills_refresh_secs.
+  EOT
+  type        = string
+  default     = "bundled"
+  validation {
+    condition     = contains(["bundled", "s3"], var.skills_source)
+    error_message = "skills_source must be \"bundled\" or \"s3\"."
+  }
+}
+
+variable "skills_bucket" {
+  description = "S3 mode: bucket name. Default: <function_name>-skills-<account id>."
+  type        = string
+  default     = null
+}
+
+variable "skills_key" {
+  description = "S3 mode: object key of the skills tarball."
+  type        = string
+  default     = "skills.tar.gz"
+}
+
+variable "skills_refresh_secs" {
+  description = "S3 mode: minimum seconds between update checks (0 = cold start only)."
+  type        = number
+  default     = 60
+}
+
+variable "skills_refresh_wait_ms" {
+  description = "S3 mode: how long a request waits for a running update before using the current skills."
+  type        = number
+  default     = 300
 }
 
 variable "memory_size" {

@@ -4,7 +4,13 @@
 //! The crate is split into a library (this file) and a thin binary so that
 //! integration tests can build the exact same router the Lambda runs.
 
-use std::{path::Path, sync::Arc};
+pub mod source;
+
+use std::{
+    path::Path,
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
 
 use axum::{
     Router,
@@ -28,6 +34,9 @@ use rmcp::{
     },
 };
 use subtle::ConstantTimeEq;
+use tokio::{sync::watch, time::Instant};
+
+pub use source::{S3Source, SkillSource};
 
 /// MCP handler backed by a [`SkillCatalog`] loaded once at startup.
 #[derive(Clone)]
@@ -140,8 +149,117 @@ pub fn load_catalog(dir: &Path) -> anyhow::Result<Arc<SkillCatalog>> {
     Ok(Arc::new(catalog))
 }
 
+/// Timing knobs for [`Refresher`].
+#[derive(Debug, Clone)]
+pub struct RefreshConfig {
+    /// Minimum time between two refresh starts; zero disables refreshing.
+    pub interval: Duration,
+    /// How long a request waits for an in-flight refresh before using the
+    /// current skills.
+    pub wait: Duration,
+    /// Upper bound for one refresh (fetch + reload).
+    pub task_timeout: Duration,
+}
+
+/// Keeps a [`SkillCatalog`] in sync with a [`SkillSource`], driven by requests.
+///
+/// There is no timer: Lambda freezes between invocations. Instead each request
+/// starts a refresh once `interval` has passed, waits up to `wait` for it, and
+/// otherwise goes on with the current skills while the task keeps running
+/// (and later requests wait on that same task rather than starting another).
+pub struct Refresher {
+    catalog: Arc<SkillCatalog>,
+    source: Arc<dyn SkillSource>,
+    config: RefreshConfig,
+    state: Mutex<RefreshState>,
+}
+
+struct RefreshState {
+    etag: Option<String>,
+    last_start: Instant,
+    inflight: Option<watch::Receiver<bool>>,
+}
+
+impl Refresher {
+    /// `etag` is the version `catalog` was loaded from.
+    pub fn new(
+        catalog: Arc<SkillCatalog>,
+        source: Arc<dyn SkillSource>,
+        etag: Option<String>,
+        config: RefreshConfig,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            catalog,
+            source,
+            config,
+            state: Mutex::new(RefreshState {
+                etag,
+                last_start: Instant::now(),
+                inflight: None,
+            }),
+        })
+    }
+
+    /// Start a refresh if one is due, then wait (bounded) for the in-flight one.
+    pub async fn maybe_refresh(self: &Arc<Self>) {
+        let rx = {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            match &state.inflight {
+                Some(rx) => Some(rx.clone()),
+                None if !self.config.interval.is_zero()
+                    && state.last_start.elapsed() >= self.config.interval =>
+                {
+                    // Stamp the start, not the end, so a slow or failing
+                    // source is retried once per interval, not per request.
+                    state.last_start = Instant::now();
+                    let (tx, rx) = watch::channel(false);
+                    state.inflight = Some(rx.clone());
+                    tokio::spawn(self.clone().run(state.etag.clone(), tx));
+                    Some(rx)
+                }
+                None => None,
+            }
+        };
+        if let Some(mut rx) = rx {
+            let _ = tokio::time::timeout(self.config.wait, rx.wait_for(|done| *done)).await;
+        }
+    }
+
+    async fn run(self: Arc<Self>, etag: Option<String>, done: watch::Sender<bool>) {
+        let outcome = tokio::time::timeout(self.config.task_timeout, async {
+            let Some(etag) = self.source.fetch(etag).await? else {
+                return anyhow::Ok(None);
+            };
+            let catalog = self.catalog.clone();
+            tokio::task::spawn_blocking(move || catalog.reload()).await??;
+            Ok(Some(etag))
+        })
+        .await;
+
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        match outcome {
+            Ok(Ok(Some(etag))) => {
+                tracing::info!(%etag, skills = self.catalog.skills().len(), "skills reloaded");
+                state.etag = Some(etag);
+            }
+            Ok(Ok(None)) => tracing::debug!("skills unchanged"),
+            Ok(Err(e)) => tracing::warn!(error = %format!("{e:#}"), "skills refresh failed"),
+            Err(_) => tracing::warn!("skills refresh timed out"),
+        }
+        state.inflight = None;
+        drop(state);
+        done.send_replace(true);
+    }
+}
+
 /// Build the axum app: `/healthz` (open) and `/mcp` (bearer-protected).
-pub fn build_router(skills: Arc<SkillCatalog>, config: AppConfig) -> anyhow::Result<Router> {
+///
+/// With a `refresher`, `/mcp` requests that pass auth may refresh the skills.
+pub fn build_router(
+    skills: Arc<SkillCatalog>,
+    config: AppConfig,
+    refresher: Option<Arc<Refresher>>,
+) -> anyhow::Result<Router> {
     anyhow::ensure!(
         !config.bearer_token.is_empty(),
         "bearer token must not be empty"
@@ -168,13 +286,21 @@ pub fn build_router(skills: Arc<SkillCatalog>, config: AppConfig) -> anyhow::Res
     );
 
     let token: Arc<[u8]> = config.bearer_token.into_bytes().into();
-    let protected = Router::new()
-        .route_service("/mcp", mcp)
-        .layer(middleware::from_fn_with_state(token, require_bearer));
+    let mut protected = Router::new().route_service("/mcp", mcp);
+    if let Some(refresher) = refresher {
+        // Added before auth, so it runs after it (the last layer is outermost).
+        protected = protected.layer(middleware::from_fn_with_state(refresher, refresh));
+    }
+    let protected = protected.layer(middleware::from_fn_with_state(token, require_bearer));
 
     Ok(Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .merge(protected))
+}
+
+async fn refresh(State(refresher): State<Arc<Refresher>>, req: Request, next: Next) -> Response {
+    refresher.maybe_refresh().await;
+    next.run(req).await
 }
 
 async fn require_bearer(State(token): State<Arc<[u8]>>, req: Request, next: Next) -> Response {
@@ -202,7 +328,144 @@ async fn require_bearer(State(token): State<Arc<[u8]>>, req: Request, next: Next
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        fs,
+        path::PathBuf,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+
     use super::*;
+    use crate::source::BoxFuture;
+
+    /// Serves version `next` (a single skill of that name) after `delay`.
+    struct FakeSource {
+        root: PathBuf,
+        next: Mutex<String>,
+        delay: Duration,
+        fail: bool,
+        calls: AtomicUsize,
+    }
+
+    impl FakeSource {
+        fn write(root: &Path, name: &str) {
+            let _ = fs::remove_dir_all(root);
+            fs::create_dir_all(root.join(name)).unwrap();
+            fs::write(
+                root.join(name).join("SKILL.md"),
+                format!("---\nname: {name}\ndescription: test\n---\n"),
+            )
+            .unwrap();
+        }
+    }
+
+    impl SkillSource for FakeSource {
+        fn root(&self) -> &Path {
+            &self.root
+        }
+
+        fn fetch(&self, etag: Option<String>) -> BoxFuture<'_, anyhow::Result<Option<String>>> {
+            Box::pin(async move {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                tokio::time::sleep(self.delay).await;
+                anyhow::ensure!(!self.fail, "boom");
+                let next = self.next.lock().unwrap().clone();
+                if etag.as_deref() == Some(next.as_str()) {
+                    return Ok(None);
+                }
+                Self::write(&self.root, &next);
+                Ok(Some(next))
+            })
+        }
+    }
+
+    struct Fixture {
+        _tmp: tempfile::TempDir,
+        source: Arc<FakeSource>,
+        catalog: Arc<SkillCatalog>,
+        refresher: Arc<Refresher>,
+    }
+
+    /// Catalog loaded with skill `old`; the source will serve `new`.
+    fn fixture(interval: Duration, delay: Duration, fail: bool) -> Fixture {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("skills");
+        FakeSource::write(&root, "old");
+        let catalog = load_catalog(&root).unwrap();
+        let source = Arc::new(FakeSource {
+            root,
+            next: Mutex::new("new".into()),
+            delay,
+            fail,
+            calls: AtomicUsize::new(0),
+        });
+        let refresher = Refresher::new(
+            catalog.clone(),
+            source.clone(),
+            Some("old".into()),
+            RefreshConfig {
+                interval,
+                wait: Duration::from_millis(200),
+                task_timeout: Duration::from_secs(5),
+            },
+        );
+        Fixture {
+            _tmp: tmp,
+            source,
+            catalog,
+            refresher,
+        }
+    }
+
+    fn names(catalog: &SkillCatalog) -> Vec<String> {
+        catalog
+            .skills()
+            .into_iter()
+            .map(|s| s.frontmatter.name.to_string())
+            .collect()
+    }
+
+    const DUE: Duration = Duration::from_millis(1);
+
+    #[tokio::test]
+    async fn fast_refresh_is_seen_by_the_same_request() {
+        let f = fixture(DUE, Duration::ZERO, false);
+        tokio::time::sleep(DUE).await;
+        f.refresher.maybe_refresh().await;
+        assert_eq!(names(&f.catalog), ["new"]);
+    }
+
+    #[tokio::test]
+    async fn slow_refresh_serves_old_then_next_request_joins_it() {
+        let f = fixture(Duration::from_secs(3600), Duration::from_millis(300), false);
+        // Force the first refresh to be due.
+        f.refresher.state.lock().unwrap().last_start -= Duration::from_secs(3600);
+
+        f.refresher.maybe_refresh().await; // waits 200ms, task needs 300ms
+        assert_eq!(names(&f.catalog), ["old"]);
+
+        f.refresher.maybe_refresh().await; // joins the in-flight task
+        assert_eq!(names(&f.catalog), ["new"]);
+        assert_eq!(f.source.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn failing_refresh_keeps_old_skills() {
+        let f = fixture(DUE, Duration::ZERO, true);
+        tokio::time::sleep(DUE).await;
+        f.refresher.maybe_refresh().await;
+        assert_eq!(names(&f.catalog), ["old"]);
+        assert!(f.refresher.state.lock().unwrap().inflight.is_none());
+    }
+
+    #[tokio::test]
+    async fn no_refresh_within_interval_or_when_disabled() {
+        for interval in [Duration::from_secs(3600), Duration::ZERO] {
+            let f = fixture(interval, Duration::ZERO, false);
+            f.refresher.maybe_refresh().await;
+            assert_eq!(f.source.calls.load(Ordering::SeqCst), 0);
+            assert_eq!(names(&f.catalog), ["old"]);
+        }
+    }
 
     #[test]
     fn parses_allowed_hosts() {

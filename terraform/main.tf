@@ -1,5 +1,16 @@
+data "aws_caller_identity" "current" {}
+
 locals {
   lwa_layer_arn = "arn:aws:lambda:${var.region}:753240598075:layer:LambdaAdapterLayerArm64:${var.lwa_layer_version}"
+  skills_s3     = var.skills_source == "s3"
+  skills_bucket = coalesce(var.skills_bucket, "${var.function_name}-skills-${data.aws_caller_identity.current.account_id}")
+  skills_env = local.skills_s3 ? tomap({
+    SKILLS_S3_URI          = "s3://${local.skills_bucket}/${var.skills_key}"
+    SKILLS_REFRESH_SECS    = tostring(var.skills_refresh_secs)
+    SKILLS_REFRESH_WAIT_MS = tostring(var.skills_refresh_wait_ms)
+    }) : tomap({
+    SKILLS_DIR = "/var/task/skills"
+  })
 }
 
 # --- Artifact -----------------------------------------------------------------
@@ -46,6 +57,45 @@ resource "aws_iam_role_policy_attachment" "basic" {
   policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
 }
 
+# --- Skills bucket (skills_source = "s3") ---------------------------------------
+
+resource "aws_s3_bucket" "skills" {
+  count  = local.skills_s3 ? 1 : 0
+  bucket = local.skills_bucket
+}
+
+resource "aws_s3_bucket_versioning" "skills" {
+  count  = local.skills_s3 ? 1 : 0
+  bucket = aws_s3_bucket.skills[0].id
+  versioning_configuration {
+    status = "Enabled"
+  }
+}
+
+resource "aws_s3_bucket_public_access_block" "skills" {
+  count                   = local.skills_s3 ? 1 : 0
+  bucket                  = aws_s3_bucket.skills[0].id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+data "aws_iam_policy_document" "skills_read" {
+  count = local.skills_s3 ? 1 : 0
+  statement {
+    actions   = ["s3:GetObject"]
+    resources = ["${aws_s3_bucket.skills[0].arn}/${var.skills_key}"]
+  }
+}
+
+resource "aws_iam_role_policy" "skills_read" {
+  count  = local.skills_s3 ? 1 : 0
+  name   = "skills-read"
+  role   = aws_iam_role.lambda.id
+  policy = data.aws_iam_policy_document.skills_read[0].json
+}
+
 # --- Logs -----------------------------------------------------------------------
 
 resource "aws_cloudwatch_log_group" "lambda" {
@@ -68,16 +118,15 @@ resource "aws_lambda_function" "server" {
   layers           = [local.lwa_layer_arn]
 
   environment {
-    variables = {
+    variables = merge(local.skills_env, {
       # LWA: the app (bootstrap) listens on this port; LWA proxies to it.
       AWS_LWA_PORT                 = "8080"
       PORT                         = "8080"
       AWS_LWA_READINESS_CHECK_PATH = "/healthz"
-      SKILLS_DIR                   = "/var/task/skills"
       MCP_BEARER_TOKEN             = random_password.bearer.result
       MCP_ALLOWED_HOSTS            = var.allowed_hosts
       RUST_LOG                     = var.log_level
-    }
+    })
   }
 
   logging_config {
@@ -87,6 +136,7 @@ resource "aws_lambda_function" "server" {
 
   depends_on = [
     aws_iam_role_policy_attachment.basic,
+    aws_iam_role_policy.skills_read,
     aws_cloudwatch_log_group.lambda,
   ]
 }

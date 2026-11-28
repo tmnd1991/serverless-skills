@@ -14,16 +14,21 @@ path = "src/main.rs"
 
 [dependencies]
 rmcp = { version = "3.12", features = ["server", "skills-fs", "transport-streamable-http-server"] }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time"] }
 axum = "0.8"
 anyhow = "1"
 subtle = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["json", "env-filter", "fmt"] }
+aws-config = { version = "1.13.4", features = ["behavior-version-latest"] }
+aws-sdk-s3 = { version = "1.162.0", default-features = false, features = ["default-https-client", "rt-tokio"] }
+flate2 = "1.1.11"
+tar = { version = "0.4.46", default-features = false }
 
 [dev-dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde_json = "1"
+tempfile = "3.27.0"
 
 [profile.release]
 lto = true
