@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Build the Lambda artifact: dist/bootstrap + dist/skills/.
-# Requires cargo-lambda (https://www.cargo-lambda.info) — it cross-compiles
-# for arm64 via Zig, so no Docker is needed.
+# Tools (cargo-lambda, Zig, rustup) come from shell.nix: the script re-runs
+# itself inside nix-shell unless it is already in one.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+[[ -n "${IN_NIX_SHELL:-}" ]] || exec nix-shell --pure --run "$PWD/scripts/build.sh"
 BIN=skills-server
 
 cargo lambda build --release --arm64 --bin "$BIN"

@@ -72,8 +72,8 @@ the client capabilities and the client info. Without these the server answers `-
 
 ## Build for Lambda
 
-Prerequisites: Rust, [cargo-lambda](https://www.cargo-lambda.info/guide/installation.html)
-(`pip install cargo-lambda` also installs Zig), and `rustup target add aarch64-unknown-linux-gnu`.
+Prerequisites: [Nix](https://nixos.org/download/). `build.sh` runs inside `nix-shell` (`shell.nix`:
+pinned nixpkgs with cargo-lambda, Zig and rustup; `rust-toolchain.toml` adds the arm64 target).
 
 ```bash
 ./scripts/build.sh      # → dist/bootstrap (arm64) and dist/skills/
