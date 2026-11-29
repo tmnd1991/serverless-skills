@@ -60,7 +60,7 @@ async fn main() -> anyhow::Result<()> {
             (skills, None)
         }
     };
-    tracing::info!(?allowed_hosts, "starting");
+    tracing::info!(?allowed_hosts, git_sha = skills_server::GIT_SHA, "starting");
 
     let app = build_router(
         skills,

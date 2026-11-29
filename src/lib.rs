@@ -27,8 +27,8 @@ use rmcp::{
     model::{
         GetSkillRequestParams, GetSkillResult, ListResourcesResult, ListSkillsResult,
         PaginatedRequestParams, ReadResourceDirectoryRequestParams, ReadResourceDirectoryResult,
-        ReadResourceRequestParams, ReadResourceResponse, Resource, ServerCapabilities,
-        ServerConfig,
+        Implementation, ReadResourceRequestParams, ReadResourceResponse, Resource,
+        ServerCapabilities, ServerConfig,
     },
     service::RequestContext,
     transport::streamable_http_server::{
@@ -40,6 +40,13 @@ use tokio::{sync::watch, time::Instant};
 
 pub use filter::SkillFilter;
 use filter::Visible;
+
+/// Git commit the binary was built from (`GIT_SHA` at compile time, set by
+/// `scripts/build.sh`), or `"unknown"`.
+pub const GIT_SHA: &str = match option_env!("GIT_SHA") {
+    Some(sha) => sha,
+    None => "unknown",
+};
 pub use source::{S3Source, SkillSource};
 
 /// MCP handler backed by a [`SkillCatalog`] loaded once at startup.
@@ -62,6 +69,10 @@ impl ServerHandler for SkillServer {
                 .enable_skills_with_directory_read()
                 .build(),
         )
+        .with_server_info(Implementation::new(
+            env!("CARGO_PKG_NAME"),
+            format!("{}+{GIT_SHA}", env!("CARGO_PKG_VERSION")),
+        ))
     }
 
     async fn list_skills(
@@ -291,7 +302,7 @@ impl Refresher {
     }
 }
 
-/// Build the axum app: `/healthz` (open) and `/mcp` (bearer-protected).
+/// Build the axum app: `/healthz` and `/version` (open), `/mcp` (bearer-protected).
 ///
 /// With a `refresher`, `/mcp` requests that pass auth may refresh the skills.
 pub fn build_router(
@@ -334,6 +345,7 @@ pub fn build_router(
 
     Ok(Router::new()
         .route("/healthz", get(|| async { "ok" }))
+        .route("/version", get(|| async { GIT_SHA }))
         .merge(protected))
 }
 

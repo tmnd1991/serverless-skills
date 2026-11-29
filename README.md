@@ -17,6 +17,7 @@ redeploy (see [Skills from S3](#skills-from-s3)).
 Client ──HTTPS──▶ Function URL (auth NONE, BUFFERED)
                     └─▶ LWA extension ──▶ bootstrap (axum on :8080)
                                             ├─ GET  /healthz   open
+                                            ├─ GET  /version   open (git SHA of the build)
                                             └─ POST /mcp       Bearer token → rmcp StreamableHttpService (JSON)
 ```
 
@@ -30,7 +31,7 @@ Client ──HTTPS──▶ Function URL (auth NONE, BUFFERED)
 | `tests/http.rs` | Integration test: random port, checks auth, `skills/list` and `resources/read` |
 | `skills/` | Skills to serve (sample: `hello`) |
 | `scripts/build.sh` | `cargo lambda build --release --arm64` → `dist/` (`bootstrap`, and `skills/` unless `--no-skills`) |
-| `scripts/publish-skills.sh` | S3 mode: tars a skills folder and uploads it |
+| `scripts/deploy.sh` | `build.sh` + `terraform apply` (never uploads skills), then prints `/version` |
 | `terraform/` | Lambda, IAM role, Function URL with its permissions, log group, token, optional skills bucket |
 
 ## Configuration (env vars)
@@ -104,6 +105,9 @@ terraform plan
 terraform apply
 ```
 
+Afterwards, `./scripts/deploy.sh` builds and applies in one step: add `--no-skills` in S3 mode,
+and put any `terraform apply` arguments after it. It never uploads skills to S3.
+
 Terraform zips `dist/` with `archive_file`. `source_code_hash` makes any change to the binary
 or the bundled skills redeploy the function.
 
@@ -127,7 +131,7 @@ because there is nothing to fetch.
 ```bash
 ./scripts/build.sh --no-skills
 terraform -chdir=terraform apply -var skills_source=s3
-./scripts/publish-skills.sh              # skills/ → $(terraform output -raw skills_s3_uri)
+tar -czf - -C skills . | aws s3 cp - "$(terraform -chdir=terraform output -raw skills_s3_uri)"
 ```
 
 How updates reach the function:
@@ -148,7 +152,7 @@ How updates reach the function:
   that escape the root are skipped.
 - **Rollback:** restore a previous version of the object in S3. The bucket keeps versions.
 
-To publish from a separate skills repo, run the same command in CI. For example, in GitHub
+To publish from a separate skills repo, run the same upload in CI. For example, in GitHub
 Actions, with credentials allowed to `s3:PutObject`:
 
 ```yaml
@@ -164,6 +168,7 @@ export TOKEN=$(terraform output -raw bearer_token)
 call skills/list
 call resources/read '"uri":"skill://hello/SKILL.md",' skill://hello/SKILL.md
 curl -i "$(terraform output -raw function_url)healthz"
+curl "$(terraform output -raw function_url)version"   # git SHA the binary was built from
 ```
 
 MCP Inspector: run `npx @modelcontextprotocol/inspector`, choose the *Streamable HTTP*
@@ -240,5 +245,5 @@ first `terraform init`.
 3. Check it locally (`cargo run`, then `call skills/list`). Then:
    - **bundled:** `./scripts/build.sh` and `terraform apply`. Bundled skills load once per cold
      start.
-   - **S3:** `./scripts/publish-skills.sh`. Warm functions pick it up within
+   - **S3:** upload the tarball (see [Skills from S3](#skills-from-s3)). Warm functions pick it up within
      `SKILLS_REFRESH_SECS`.

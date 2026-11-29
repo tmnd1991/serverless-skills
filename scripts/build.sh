@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build the Lambda artifact: dist/bootstrap + dist/skills/.
-# Pass --no-skills to leave skills out (S3 mode: see scripts/publish-skills.sh).
+# Pass --no-skills to leave skills out (S3 mode: see README, Skills from S3).
 # Tools (cargo-lambda, Zig, rustup) come from shell.nix: the script re-runs
 # itself inside nix-shell unless it is already in one.
 set -euo pipefail
@@ -12,7 +12,12 @@ case "${1:-}" in
   --no-skills) BUNDLE_SKILLS=0 ;;
   *) echo "usage: $0 [--no-skills]" >&2; exit 2 ;;
 esac
-[[ -n "${IN_NIX_SHELL:-}" ]] || exec nix-shell --pure --run "$PWD/scripts/build.sh $*"
+# Embedded in the binary (served at /version). Computed outside the pure shell, which has no git.
+if [[ -z "${GIT_SHA:-}" ]]; then
+  GIT_SHA=$(git rev-parse --short=12 HEAD)$([[ -z $(git status --porcelain) ]] || echo -dirty)
+  export GIT_SHA
+fi
+[[ -n "${IN_NIX_SHELL:-}" ]] || exec nix-shell --pure --keep GIT_SHA --run "$PWD/scripts/build.sh $*"
 BIN=skills-server
 
 cargo lambda build --release --arm64 --bin "$BIN"
@@ -23,5 +28,5 @@ cp "target/lambda/$BIN/bootstrap" dist/bootstrap
 chmod 755 dist/bootstrap
 if [[ $BUNDLE_SKILLS == 1 ]]; then cp -R skills dist/skills; fi
 
-echo "dist/ ready:"
+echo "dist/ ready ($GIT_SHA):"
 find dist -type f | sort

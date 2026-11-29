@@ -66,6 +66,14 @@ async fn healthz_is_public() {
 }
 
 #[tokio::test]
+async fn version_is_public() {
+    let base = spawn_server().await;
+    let resp = reqwest::get(format!("{base}/version")).await.unwrap();
+    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.text().await.unwrap(), skills_server::GIT_SHA);
+}
+
+#[tokio::test]
 async fn mcp_rejects_missing_or_wrong_token() {
     let base = spawn_server().await;
     let client = reqwest::Client::new();
