@@ -5,6 +5,7 @@
 - Write concise, factual text. Follow ASD-STE100: short sentences (20 words max), active voice, imperative for instructions.
 - Use one term for one thing. Keep code identifiers, commands and paths verbatim.
 - State only what the code, tests, user or a named source confirm. Mark gaps that need an owner with `<!-- TODO(owner): ... -->`.
+- Use diagrams to make concepts easier to grasp as much as possible.
 
 ## Language
 
