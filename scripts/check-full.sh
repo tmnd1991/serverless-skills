@@ -2,17 +2,18 @@
 # All quality gates: scripts/check.sh, dependency checks, then the Terraform gates.
 #   scripts/check-full.sh [--fix]
 # --fix is passed to scripts/check.sh.
-# Tools (cargo-deny, cargo-machete) come from shell.nix: the script re-runs
-# itself inside nix-shell unless it is already in one. Not --pure: terraform
-# comes from the host PATH.
+# Run it inside nix-shell or direnv: shell.nix provides cargo-deny and
+# cargo-machete. terraform comes from the host PATH.
 # Not included: the Lambda build (scripts/build.sh). It needs a cross-compile,
 # and `cargo test` already compiles the same code for the host.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-[[ -n "${IN_NIX_SHELL:-}" ]] || exec nix-shell --run "$PWD/scripts/check-full.sh $*"
-
 ./scripts/check.sh "$@"
+
+for tool in cargo-machete cargo-deny; do
+  command -v "$tool" >/dev/null || { echo "$tool not found: run inside nix-shell (shell.nix provides it)" >&2; exit 1; }
+done
 
 # Unused dependencies in Cargo.toml.
 cargo machete

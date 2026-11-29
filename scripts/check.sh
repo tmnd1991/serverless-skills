@@ -5,6 +5,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+[[ -n "${IN_NIX_SHELL:-}" ]] || echo "hint: not in nix-shell; run 'nix-shell' or 'direnv allow' for the pinned toolchain (shell.nix)" >&2
 case "${1:-}" in
   "") FIX=0 ;;
   --fix) FIX=1 ;;

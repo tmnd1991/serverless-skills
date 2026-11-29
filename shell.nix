@@ -1,4 +1,5 @@
-# Build environment for scripts/build.sh (no flakes). rustup reads
+# Development and build environment for every script (no flakes). Enter it
+# with `nix-shell`, or automatically through direnv (`.envrc`). rustup reads
 # rust-toolchain.toml and installs the aarch64-unknown-linux-gnu target.
 let
   pkgs = import (fetchTarball {

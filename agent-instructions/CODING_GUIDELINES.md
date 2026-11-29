@@ -11,16 +11,21 @@
 
 ## Development Setup
 
-- Local build and tests: a stable Rust toolchain (rustup reads `rust-toolchain.toml`).
-- Local run: `MCP_BEARER_TOKEN=dev-token cargo run`. See README.md § Local development.
-- Lambda build: install [Nix](https://nixos.org/download/), then run `scripts/build.sh`.
-  The script re-runs itself in `nix-shell --pure`.
-- Full gates: install [Nix](https://nixos.org/download/). `scripts/check-full.sh` re-runs itself in `nix-shell` (not `--pure`).
+- Nix is the default environment. Install [Nix](https://nixos.org/download/), then enter `shell.nix`
+  with `nix-shell`, or with direnv: run `direnv allow` once and `.envrc` loads it on `cd`.
+- The scripts also run on the host, but the host then needs the same tools. `scripts/check.sh` prints
+  a hint outside nix. `scripts/check-full.sh` stops if `cargo-deny` or `cargo-machete` is missing.
+  On macOS, `cargo test` outside nix fails to link (`library not found for -liconv`).
+- Local run: `MCP_BEARER_TOKEN=dev-token cargo run` inside the nix shell. See README.md § Local development.
+- Lambda build: `scripts/build.sh`. It always re-runs itself in `nix-shell --pure`, so the artifact comes
+  from the pinned toolchain.
 - Terraform gates: a `terraform` binary on `PATH`. No AWS credentials are needed.
 
 ## Project Commands
 
 The quality gates. Agents run exactly these.
+
+Agents run `cargo` and `scripts/check*.sh` as `nix-shell --run '<command>'`, unless `IN_NIX_SHELL` is set.
 
 - `scripts/check.sh [--fix]`: fast feedback loop. Runs `cargo fmt --check`,
   `cargo clippy --all-targets -- -D warnings` and `cargo test`.

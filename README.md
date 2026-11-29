@@ -52,9 +52,13 @@ Client ──HTTPS──▶ Function URL (auth NONE, BUFFERED)
 
 ## Local development
 
+Prerequisites: [Nix](https://nixos.org/download/). Enter the pinned toolchain with `nix-shell`, or run
+`direnv allow` once so `.envrc` loads it on `cd`. Outside nix, macOS fails to link the tests (`-liconv`).
+
 ```bash
-cargo build && cargo test
-cargo clippy --all-targets -- -D warnings && cargo fmt --check
+nix-shell                        # skip with direnv
+./scripts/check.sh               # fmt, clippy, tests
+./scripts/check-full.sh          # + cargo machete, cargo deny, terraform checks
 
 export TOKEN=dev-token
 MCP_BEARER_TOKEN=$TOKEN cargo run

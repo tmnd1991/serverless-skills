@@ -51,7 +51,7 @@ it. The skills come from one of two sources:
 - **Function URL host is unknown before creation.** The function cannot reference its own
   hostname in its environment, so the Terraform variable `allowed_hosts` defaults to `*`. The code default is loopback.
 - **Runtime:** `provided.al2023`, arm64, 256 MB, 10 s timeout (Terraform defaults).
-- **Builds run in Nix** (`shell.nix`) to get a pinned cross-compile toolchain.
+- **Development and builds use Nix** (`shell.nix`, loaded by `nix-shell` or direnv `.envrc`) to get a pinned toolchain. `scripts/build.sh` always runs in it.
 
 # 2. Level 1 — System Context
 
@@ -196,7 +196,7 @@ flowchart TB
 - **S3:** `aws-config`, `aws-sdk-s3`; `flate2` + `tar` to unpack.
 - **Logging:** `tracing`, `tracing-subscriber` (JSON).
 - **Tests:** `cargo test`, `reqwest`, `tempfile`.
-- **Build:** Nix (`shell.nix`, pinned nixpkgs), cargo-lambda, Zig.
+- **Build:** Nix (`shell.nix`, pinned nixpkgs; `.envrc` for direnv), cargo-lambda, Zig.
 - **Dependency gates:** cargo-deny (`deny.toml`), cargo-machete, both from `shell.nix`.
 - **Infrastructure:** Terraform ≥ 1.6, providers `aws ~> 6.0`, `archive ~> 2.4`,
   `random ~> 3.6`.
