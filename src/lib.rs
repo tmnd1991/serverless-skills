@@ -4,6 +4,7 @@
 //! The crate is split into a library (this file) and a thin binary so that
 //! integration tests can build the exact same router the Lambda runs.
 
+pub mod filter;
 pub mod source;
 
 use std::{
@@ -26,7 +27,8 @@ use rmcp::{
     model::{
         GetSkillRequestParams, GetSkillResult, ListResourcesResult, ListSkillsResult,
         PaginatedRequestParams, ReadResourceDirectoryRequestParams, ReadResourceDirectoryResult,
-        ReadResourceRequestParams, ReadResourceResponse, ServerCapabilities, ServerConfig,
+        ReadResourceRequestParams, ReadResourceResponse, Resource, ServerCapabilities,
+        ServerConfig,
     },
     service::RequestContext,
     transport::streamable_http_server::{
@@ -36,6 +38,8 @@ use rmcp::{
 use subtle::ConstantTimeEq;
 use tokio::{sync::watch, time::Instant};
 
+pub use filter::SkillFilter;
+use filter::Visible;
 pub use source::{S3Source, SkillSource};
 
 /// MCP handler backed by a [`SkillCatalog`] loaded once at startup.
@@ -63,44 +67,79 @@ impl ServerHandler for SkillServer {
     async fn list_skills(
         &self,
         _req: Option<PaginatedRequestParams>,
-        _ctx: RequestContext<RoleServer>,
+        ctx: RequestContext<RoleServer>,
     ) -> Result<ListSkillsResult, ErrorData> {
-        Ok(self.skills.list_skills())
+        Ok(ListSkillsResult::with_all_items(self.visible(&ctx)?.skills))
     }
 
     async fn get_skill(
         &self,
         req: GetSkillRequestParams,
-        _ctx: RequestContext<RoleServer>,
+        ctx: RequestContext<RoleServer>,
     ) -> Result<GetSkillResult, ErrorData> {
-        self.skills.get_skill(&req.uri)
+        self.visible(&ctx)?
+            .skills
+            .into_iter()
+            .find(|s| s.uri == req.uri)
+            .map(GetSkillResult::new)
+            .ok_or_else(|| ErrorData::invalid_params(format!("unknown skill {}", req.uri), None))
     }
 
     async fn read_resource_directory(
         &self,
         req: ReadResourceDirectoryRequestParams,
-        _ctx: RequestContext<RoleServer>,
+        ctx: RequestContext<RoleServer>,
     ) -> Result<ReadResourceDirectoryResult, ErrorData> {
-        self.skills.read_resource_directory(&req.uri)
+        let visible = self.visible(&ctx)?;
+        if !visible.allows_uri(&req.uri) {
+            return Err(ErrorData::invalid_params(
+                format!("not a directory: {}", req.uri),
+                None,
+            ));
+        }
+        let mut dir = self.skills.read_resource_directory(&req.uri)?;
+        // A skill directory may contain a nested (possibly hidden) skill.
+        dir.resources.retain(|r| visible.allows_uri(&r.uri));
+        Ok(dir)
     }
 
     async fn list_resources(
         &self,
         _req: Option<PaginatedRequestParams>,
-        _ctx: RequestContext<RoleServer>,
+        ctx: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, ErrorData> {
-        Ok(ListResourcesResult::with_all_items(self.skills.resources()))
+        let visible = self.visible(&ctx)?;
+        let resources: Vec<Resource> = self
+            .skills
+            .resources()
+            .into_iter()
+            .filter(|r| visible.allows_uri(&r.uri))
+            .collect();
+        Ok(ListResourcesResult::with_all_items(resources))
     }
 
     async fn read_resource(
         &self,
         req: ReadResourceRequestParams,
-        _ctx: RequestContext<RoleServer>,
+        ctx: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
-        self.skills
-            .read_resource(&req.uri)
+        self.visible(&ctx)?
+            .allows_uri(&req.uri)
+            .then(|| self.skills.read_resource(&req.uri))
+            .flatten()
             .map(Into::into)
             .ok_or_else(|| ErrorData::resource_not_found(req.uri, None))
+    }
+}
+
+impl SkillServer {
+    /// The skills this request may see, per its `?skills=` filter.
+    fn visible(&self, ctx: &RequestContext<RoleServer>) -> Result<Visible, ErrorData> {
+        let filter = match ctx.extensions.get::<axum::http::request::Parts>() {
+            Some(parts) => SkillFilter::from_parts(parts)?,
+            None => None,
+        };
+        Ok(Visible::new(self.skills.skills(), filter.as_ref()))
     }
 }
 

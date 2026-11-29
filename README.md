@@ -169,6 +169,14 @@ curl -i "$(terraform output -raw function_url)healthz"
 MCP Inspector: run `npx @modelcontextprotocol/inspector`, choose the *Streamable HTTP*
 transport, enter `$URL`, and add the header `Authorization: Bearer $TOKEN`.
 
+### Filtering skills per client
+
+Add `?skills=` to the endpoint URL to limit what a client sees: comma-separated globs matched
+against skill names, with `!` to exclude, e.g. `$URL?skills=git-*,aws-*,!aws-legacy`. Skills that
+don't match are left out of `skills/list` and `resources/list`, and reading them answers as if
+they didn't exist. An invalid pattern returns `-32602`. This is a convenience, not access
+control: anyone with the token can drop the parameter.
+
 ### Host allowlist
 
 rmcp checks the `Host` header, and by default it accepts only loopback hosts. The Function URL

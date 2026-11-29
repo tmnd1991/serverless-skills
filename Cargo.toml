@@ -24,6 +24,7 @@ aws-config = { version = "1.13.4", features = ["behavior-version-latest"] }
 aws-sdk-s3 = { version = "1.162.0", default-features = false, features = ["default-https-client", "rt-tokio"] }
 flate2 = "1.1.11"
 tar = { version = "0.4.46", default-features = false }
+globset = "0.4.22"
 
 [dev-dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
