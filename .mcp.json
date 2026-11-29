@@ -6,6 +6,10 @@
       "oauth": {
         "clientId": "18683d22-7672-4546-bd88-0d23de0e8cc7",
         "callbackPort": 33418
+      },
+      "oauthClientId": "18683d22-7672-4546-bd88-0d23de0e8cc7",
+      "auth": {
+        "redirectPort": 33418
       }
     }
   }
