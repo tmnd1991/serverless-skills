@@ -1,4 +1,5 @@
-//! Starts the real router on a random port and exercises auth + skills/list.
+//! Starts the real router on a random port and exercises auth, skills/list
+//! and the `?skills=` filter.
 
 use std::path::Path;
 
@@ -9,7 +10,11 @@ const TOKEN: &str = "test-token-123";
 const PROTOCOL: &str = "2026-07-28";
 
 async fn spawn_server() -> String {
-    let skills = load_catalog(&Path::new(env!("CARGO_MANIFEST_DIR")).join("skills")).unwrap();
+    spawn_server_at(&Path::new(env!("CARGO_MANIFEST_DIR")).join("skills")).await
+}
+
+async fn spawn_server_at(dir: &Path) -> String {
+    let skills = load_catalog(dir).unwrap();
     let app = build_router(
         skills,
         AppConfig {
@@ -130,4 +135,92 @@ async fn skills_list_and_read_with_valid_token() {
     let body: Value = resp.json().await.unwrap();
     let text = body["result"]["contents"][0]["text"].as_str().unwrap();
     assert!(text.contains("name: hello"));
+}
+
+async fn call(base: &str, query: &str, method: &str, params: Value) -> Value {
+    let client = reqwest::Client::new();
+    let uri = params["uri"].as_str().map(str::to_owned);
+    let mut req = client
+        .post(format!("{base}/mcp{query}"))
+        .header("Accept", "application/json, text/event-stream")
+        .header("MCP-Protocol-Version", PROTOCOL)
+        .header("Mcp-Method", method)
+        .bearer_auth(TOKEN)
+        .json(&rpc(method, params));
+    if let Some(uri) = uri {
+        req = req.header("Mcp-Name", uri);
+    }
+    let resp = req.send().await.unwrap();
+    assert_eq!(resp.status(), 200);
+    resp.json().await.unwrap()
+}
+
+#[tokio::test]
+async fn skills_query_filters_every_method() {
+    let tmp = tempfile::tempdir().unwrap();
+    for name in ["hello", "git-commit", "aws-lambda", "aws-legacy"] {
+        std::fs::create_dir_all(tmp.path().join(name)).unwrap();
+        std::fs::write(
+            tmp.path().join(name).join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: test\n---\n"),
+        )
+        .unwrap();
+    }
+    let base = spawn_server_at(tmp.path()).await;
+    let q = "?skills=git-*,aws-*,!aws-legacy";
+
+    let names = |body: &Value| -> Vec<String> {
+        let mut v: Vec<String> = body["result"]["skills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["frontmatter"]["name"].as_str().unwrap().into())
+            .collect();
+        v.sort();
+        v
+    };
+    assert_eq!(
+        names(&call(&base, "", "skills/list", json!({})).await).len(),
+        4
+    );
+    assert_eq!(
+        names(&call(&base, q, "skills/list", json!({})).await),
+        ["aws-lambda", "git-commit"]
+    );
+
+    let listed = call(&base, q, "resources/list", json!({})).await;
+    let mut uris: Vec<&str> = listed["result"]["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["uri"].as_str().unwrap())
+        .collect();
+    uris.sort();
+    assert_eq!(
+        uris,
+        ["skill://aws-lambda/SKILL.md", "skill://git-commit/SKILL.md"]
+    );
+
+    let ok = call(
+        &base,
+        q,
+        "resources/read",
+        json!({"uri": "skill://git-commit/SKILL.md"}),
+    )
+    .await;
+    assert!(ok["result"]["contents"][0]["text"].is_string());
+    for (method, uri) in [
+        ("resources/read", "skill://hello/SKILL.md"),
+        ("skills/get", "skill://aws-legacy/SKILL.md"),
+        ("resources/directory/read", "skill://hello"),
+    ] {
+        let hidden = call(&base, q, method, json!({"uri": uri})).await;
+        assert!(
+            hidden["error"].is_object(),
+            "{method} {uri} leaked: {hidden}"
+        );
+    }
+
+    let bad = call(&base, "?skills=[", "skills/list", json!({})).await;
+    assert_eq!(bad["error"]["code"], -32602);
 }

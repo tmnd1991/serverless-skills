@@ -169,6 +169,41 @@ curl -i "$(terraform output -raw function_url)healthz"
 MCP Inspector: run `npx @modelcontextprotocol/inspector`, choose the *Streamable HTTP*
 transport, enter `$URL`, and add the header `Authorization: Bearer $TOKEN`.
 
+### Filtering skills per client
+
+Add `?skills=` to the endpoint URL to limit what a client sees: comma-separated globs matched
+against skill names, with `!` to exclude, e.g. `$URL?skills=git-*,aws-*,!aws-legacy`. Skills that
+don't match are left out of `skills/list` and `resources/list`, and reading them answers as if
+they didn't exist. An invalid pattern returns `-32602`. This is a convenience, not access
+control: anyone with the token can drop the parameter.
+
+### Use it from a project (`.mcp.json`)
+
+To connect Claude Code (or any client that reads `.mcp.json`) to the server, put this file at
+the root of the project. Replace the URL with `terraform output -raw mcp_endpoint`, and change
+or remove `?skills=` to choose which skills the project sees:
+
+```json
+{
+  "mcpServers": {
+    "skills": {
+      "type": "http",
+      "url": "https://<url-id>.lambda-url.<region>.on.aws/mcp?skills=git-*,aws-*,!aws-legacy",
+      "headers": {
+        "Authorization": "Bearer ${SKILLS_MCP_TOKEN}"
+      }
+    }
+  }
+}
+```
+
+`${SKILLS_MCP_TOKEN}` is expanded from the environment when the client starts, so the file can
+be committed without the token. Each user sets it once:
+
+```bash
+export SKILLS_MCP_TOKEN=$(terraform -chdir=terraform output -raw bearer_token)
+```
+
 ### Host allowlist
 
 rmcp checks the `Host` header, and by default it accepts only loopback hosts. The Function URL
