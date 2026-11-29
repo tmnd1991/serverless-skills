@@ -45,4 +45,4 @@ The repository is hosted on GitHub. It follows trunk-based development on `main`
 - Inspect: `gh pr view <number>`, `gh pr diff <number>`, `gh pr checks <number>`.
 - Review: `gh pr review <number> --approve | --request-changes --body "<summary>"`.
 - Line comments: `gh api repos/{owner}/{repo}/pulls/<number>/comments` with `commit_id`, `path`, `line` and `body`.
-- The repository has no CI workflows. `gh pr checks` reports no checks. Run `scripts/check-full.sh` locally (see [CODING_GUIDELINES.md](CODING_GUIDELINES.md#project-commands)).
+- The `Check` workflow runs `scripts/check-full.sh` on every pull request. `gh pr checks` reports its result. See [CODING_GUIDELINES.md](CODING_GUIDELINES.md#project-commands).
