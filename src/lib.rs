@@ -25,9 +25,9 @@ use rmcp::{
     ErrorData, RoleServer, ServerHandler,
     handler::server::skill_catalog::SkillCatalog,
     model::{
-        GetSkillRequestParams, GetSkillResult, ListResourcesResult, ListSkillsResult,
-        PaginatedRequestParams, ReadResourceDirectoryRequestParams, ReadResourceDirectoryResult,
-        Implementation, ReadResourceRequestParams, ReadResourceResponse, Resource,
+        GetSkillRequestParams, GetSkillResult, Implementation, ListResourcesResult,
+        ListSkillsResult, PaginatedRequestParams, ReadResourceDirectoryRequestParams,
+        ReadResourceDirectoryResult, ReadResourceRequestParams, ReadResourceResponse, Resource,
         ServerCapabilities, ServerConfig,
     },
     service::RequestContext,
