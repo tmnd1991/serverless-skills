@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "skills": {
+      "type": "http",
+      "url": "https://gsaif2j5s5dbn667v7vefvgxoe0jksct.lambda-url.eu-west-1.on.aws/mcp"
+    }
+  }
+}
