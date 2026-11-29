@@ -318,7 +318,11 @@ claude mcp add --transport http --client-id <client app id> --callback-port 3341
 ```
 
 Or, in `.mcp.json`, without a token header. A `?skills=` filter on the URL still works
-([fact](docs/facts/claude-code/claude-code-mcp-json-oauth-block-completes-entra-login.md)):
+([fact](docs/facts/claude-code/claude-code-mcp-json-oauth-block-completes-entra-login.md)).
+Claude Code reads `oauth`. VS Code GitHub Copilot also reads `oauth`, but marks it deprecated and
+suggests `oauthClientId` and `auth.redirectPort`
+([fact](docs/facts/github-copilot/copilot-mcp-json-deprecates-oauth-block.md)). Set both, so one
+file works in both clients:
 
 ```json
 {
@@ -329,6 +333,10 @@ Or, in `.mcp.json`, without a token header. A `?skills=` filter on the URL still
       "oauth": {
         "clientId": "<client app id>",
         "callbackPort": 33418
+      },
+      "oauthClientId": "<client app id>",
+      "auth": {
+        "redirectPort": 33418
       }
     }
   }

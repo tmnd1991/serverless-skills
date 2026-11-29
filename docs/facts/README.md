@@ -22,6 +22,7 @@ Never write personal data, secrets, data snapshots or copies of existing docs.
 | [claude-code/](claude-code/README.md) | Claude Code behaviour as an MCP client (OAuth, discovery) |
 | [entra-id/](entra-id/README.md) | Entra ID behaviour as the authorization server for `/mcp` |
 | [aws-lambda/](aws-lambda/README.md) | How the Lambda Function URL and runtime change requests and responses |
+| [github-copilot/](github-copilot/README.md) | VS Code GitHub Copilot behaviour as an MCP client (OAuth, config) |
 
 ## Start here
 
