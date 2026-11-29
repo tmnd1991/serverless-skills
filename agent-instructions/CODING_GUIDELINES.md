@@ -7,7 +7,7 @@
 - AWS SDK for Rust (`aws-sdk-s3`) for the optional S3 skills source.
 - AWS Lambda (`provided.al2023`, arm64) behind the AWS Lambda Web Adapter.
 - Terraform `>= 1.6` with the `aws`, `archive` and `random` providers (`terraform/`).
-- Nix (`shell.nix`) with cargo-lambda and Zig for the Lambda build.
+- Nix (`shell.nix`) with cargo-lambda and Zig for the Lambda build, and cargo-deny and cargo-machete for the dependency gates.
 
 ## Development Setup
 
@@ -15,6 +15,7 @@
 - Local run: `MCP_BEARER_TOKEN=dev-token cargo run`. See README.md § Local development.
 - Lambda build: install [Nix](https://nixos.org/download/), then run `scripts/build.sh`.
   The script re-runs itself in `nix-shell --pure`.
+- Full gates: install [Nix](https://nixos.org/download/). `scripts/check-full.sh` re-runs itself in `nix-shell` (not `--pure`).
 - Terraform gates: a `terraform` binary on `PATH`. No AWS credentials are needed.
 
 ## Project Commands
@@ -25,9 +26,14 @@ The quality gates. Agents run exactly these.
   `cargo clippy --all-targets -- -D warnings` and `cargo test`.
   `--fix` first runs `cargo fmt` and `cargo clippy --fix`.
   Lint levels live in `Cargo.toml` `[lints]` and `clippy.toml`.
-- `scripts/check-full.sh`: run before a pull request and after large changes.
-  Runs `scripts/check.sh`, then `terraform fmt -check -recursive`, `terraform init -backend=false`
-  and `terraform validate`.
+- `scripts/check-full.sh [--fix]`: run before a pull request and after large changes.
+  Runs `scripts/check.sh` (with `--fix` if given), then the dependency gates, then
+  `terraform fmt -check -recursive`, `terraform init -backend=false` and `terraform validate`.
+  Dependency gates: `cargo machete` (unused dependencies) and `cargo deny check` (`deny.toml`:
+  RustSec advisories, license allow list, duplicate versions as warnings, crates.io only).
+  The advisory check needs network access.
+  A new license or an advisory without a fix fails the gate. Add it to `deny.toml` on purpose,
+  with a `reason` for each advisory ignore.
 
 `scripts/check-full.sh` does not build the Lambda artifact. To check it, run `scripts/build.sh`.
 

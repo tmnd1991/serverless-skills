@@ -197,6 +197,7 @@ flowchart TB
 - **Logging:** `tracing`, `tracing-subscriber` (JSON).
 - **Tests:** `cargo test`, `reqwest`, `tempfile`.
 - **Build:** Nix (`shell.nix`, pinned nixpkgs), cargo-lambda, Zig.
+- **Dependency gates:** cargo-deny (`deny.toml`), cargo-machete, both from `shell.nix`.
 - **Infrastructure:** Terraform ≥ 1.6, providers `aws ~> 6.0`, `archive ~> 2.4`,
   `random ~> 3.6`.
 - **Runtime:** AWS Lambda `provided.al2023` arm64, AWS Lambda Web Adapter layer.

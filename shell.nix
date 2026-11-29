@@ -7,5 +7,5 @@ let
   }) { };
 in
 pkgs.mkShell {
-  packages = with pkgs; [ rustup cargo-lambda zig cacert ];
+  packages = with pkgs; [ rustup cargo-lambda zig cacert cargo-deny cargo-machete git ];
 }
