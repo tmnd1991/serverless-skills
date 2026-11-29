@@ -1,0 +1,39 @@
+# Docs guidelines
+
+## Tone
+
+- Write concise, factual text. Follow ASD-STE100: short sentences (20 words max), active voice, imperative for instructions.
+- Use one term for one thing. Keep code identifiers, commands and paths verbatim.
+- State only what the code, tests, user or a named source confirm. Mark gaps that need an owner with `<!-- TODO(owner): ... -->`.
+- Use diagrams to make concepts easier to grasp as much as possible.
+
+## Language
+
+Write all docs in English.
+
+## Skills to load
+
+| Task | Skill |
+|---|---|
+| Read, add, update or retire documents (`docs/documents/`) or facts (`docs/facts/`) | `lab-knowledge-base` |
+| Record, update or supersede an architectural decision | `lab-architecture-decision-records` |
+
+## Subagents
+
+Use a dedicated subagent for docs.
+
+## Where docs live
+
+| Path | Content |
+|---|---|
+| `README.md` | User-facing entry point: what the server does, how to build, test and deploy it. |
+| `docs/ARCHITECTURE.md` | System structure, boundaries and contracts. |
+| `docs/documents/` | Document corpora. Index: [docs/documents/README.md](../docs/documents/README.md). |
+| `docs/facts/` | Verified hard facts. Index: [docs/facts/README.md](../docs/facts/README.md). |
+| `backlog/` | Plans from lab-plan-change (`YYYY-MM-DD-<slug>.md`). Done plans move to `backlog/done/`. Create both on first use (`mkdir -p`). |
+| `docs/documents/architecture/adr/` | Architecture Decision Records. Create the directory only after approval. |
+
+## Sync target
+
+<!-- TODO(owner): confirm whether docs are synced to Confluence or elsewhere. -->
+None known. Docs live in this repository.

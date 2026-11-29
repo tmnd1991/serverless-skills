@@ -1,5 +1,6 @@
 /target
 /dist
+/.direnv
 terraform/.terraform/
 terraform/*.tfstate
 terraform/*.tfstate.*

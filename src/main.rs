@@ -1,9 +1,11 @@
+//! Lambda entry point: reads the environment, builds the router and serves it.
+
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::Context;
 use skills_server::{
-    AllowedHosts, AppConfig, RefreshConfig, Refresher, S3Source, SkillSource, build_router,
-    load_catalog,
+    AllowedHosts, AppConfig, BearerToken, RefreshConfig, Refresher, S3Source, SkillSource,
+    build_router, load_catalog,
 };
 use tracing_subscriber::EnvFilter;
 
@@ -18,38 +20,38 @@ async fn main() -> anyhow::Result<()> {
         .with_current_span(false)
         .init();
 
-    let bearer_token = std::env::var("MCP_BEARER_TOKEN")
-        .ok()
-        .filter(|t| !t.is_empty())
+    let bearer_token = BearerToken::new(std::env::var("MCP_BEARER_TOKEN").unwrap_or_default())
         .context("MCP_BEARER_TOKEN must be set to a non-empty value")?;
     let allowed_hosts = AllowedHosts::parse(std::env::var("MCP_ALLOWED_HOSTS").ok().as_deref());
 
     // Loaded once, outside the per-request factory: warm invocations reuse it.
     let (skills, refresher) = match env_nonempty("SKILLS_S3_URI") {
         Some(uri) => {
-            let source = S3Source::new(
-                &uri,
-                PathBuf::from("/tmp/skills"),
-                Duration::from_secs(env_u64("SKILLS_FETCH_TIMEOUT_SECS", 5)?),
-            )
-            .await?;
+            let fetch_timeout = Duration::from_secs(env_u64("SKILLS_FETCH_TIMEOUT_SECS", 5)?);
+            let refresh_secs = env_u64("SKILLS_REFRESH_SECS", 60)?;
+            let refresh_wait = Duration::from_millis(env_u64("SKILLS_REFRESH_WAIT_MS", 300)?);
+            let source = S3Source::new(&uri, PathBuf::from("/tmp/skills"), fetch_timeout).await?;
             let etag = source
                 .fetch(None)
                 .await
                 .with_context(|| format!("fetching skills from {uri}"))?;
             let skills = load_catalog(source.root())?;
             tracing::info!(skills = skills.skills().len(), %uri, ?etag, "skills catalog loaded");
-            let refresher = Refresher::new(
-                skills.clone(),
-                Arc::new(source),
-                etag,
-                RefreshConfig {
-                    interval: Duration::from_secs(env_u64("SKILLS_REFRESH_SECS", 60)?),
-                    wait: Duration::from_millis(env_u64("SKILLS_REFRESH_WAIT_MS", 300)?),
-                    task_timeout: Duration::from_secs(env_u64("SKILLS_FETCH_TIMEOUT_SECS", 5)? * 2),
-                },
-            );
-            (skills, Some(refresher))
+            // SKILLS_REFRESH_SECS=0 means cold start only: no refresher.
+            let refresher = match refresh_secs {
+                0 => None,
+                secs => Some(Refresher::new(
+                    skills.clone(),
+                    Arc::new(source),
+                    etag,
+                    RefreshConfig {
+                        interval: Duration::from_secs(secs),
+                        wait: refresh_wait,
+                        task_timeout: fetch_timeout.saturating_mul(2),
+                    },
+                )),
+            };
+            (skills, refresher)
         }
         None => {
             let root =

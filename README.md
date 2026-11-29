@@ -26,6 +26,8 @@ Client ──HTTPS──▶ Function URL (auth NONE, BUFFERED)
 | Path | What |
 |---|---|
 | `src/lib.rs` | `SkillServer` (MCP handler), `Refresher` (S3 refresh), `build_router` (routes and middleware) |
+| `src/filter.rs` | `SkillFilter`: the `?skills=` filter that narrows which skills a request sees |
+| `src/auth.rs` | `BearerToken` (redacted in logs) and the `require_bearer` middleware on `/mcp` |
 | `src/source.rs` | `S3Source`: downloads `skills.tar.gz` and unpacks it safely under `/tmp` |
 | `src/main.rs` | Reads env vars, loads the catalog once, serves on `0.0.0.0:$PORT` |
 | `tests/http.rs` | Integration test: random port, checks auth, `skills/list` and `resources/read` |
@@ -50,9 +52,13 @@ Client ──HTTPS──▶ Function URL (auth NONE, BUFFERED)
 
 ## Local development
 
+Prerequisites: [Nix](https://nixos.org/download/). Enter the pinned toolchain with `nix-shell`, or run
+`direnv allow` once so `.envrc` loads it on `cd`. Outside nix, macOS fails to link the tests (`-liconv`).
+
 ```bash
-cargo build && cargo test
-cargo clippy --all-targets -- -D warnings && cargo fmt --check
+nix-shell                        # skip with direnv
+./scripts/check.sh               # fmt, clippy, tests
+./scripts/check-full.sh          # + cargo machete, cargo deny, terraform checks
 
 export TOKEN=dev-token
 MCP_BEARER_TOKEN=$TOKEN cargo run

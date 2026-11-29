@@ -15,6 +15,7 @@ use aws_sdk_s3::Client;
 use flate2::read::GzDecoder;
 use tar::EntryType;
 
+/// Boxed `Send` future, so [`SkillSource`] can be used as `dyn`.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Somewhere skills can be fetched from into a local directory.
@@ -36,6 +37,8 @@ pub struct S3Source {
 }
 
 impl S3Source {
+    /// Parse `uri` and build an S3 client whose calls time out after `timeout`.
+    /// AWS region and credentials come from the standard AWS environment.
     pub async fn new(uri: &str, root: PathBuf, timeout: Duration) -> anyhow::Result<Self> {
         let (bucket, key) = uri
             .strip_prefix("s3://")
@@ -95,7 +98,7 @@ impl SkillSource for S3Source {
 }
 
 /// Unpack a `.tar.gz` into a fresh staging dir, then swap it in for `root`.
-pub fn install(archive: &[u8], root: &Path) -> anyhow::Result<()> {
+fn install(archive: &[u8], root: &Path) -> anyhow::Result<()> {
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let staging = root.with_file_name(format!(
         "{}.staging-{}-{}",
@@ -152,7 +155,7 @@ mod tests {
         let mut b = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
         let body = b"---\nname: hello\ndescription: hi\n---\n";
         b.append_data(
-            &mut header(EntryType::Regular, body.len() as u64),
+            &mut header(EntryType::Regular, u64::try_from(body.len()).unwrap()),
             "./hello/SKILL.md",
             &body[..],
         )
