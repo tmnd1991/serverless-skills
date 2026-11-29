@@ -11,14 +11,16 @@ redeploy (see [Skills from S3](#skills-from-s3)).
   invocation stands alone.
 - The server is a plain axum app. On Lambda it runs behind the
   [AWS Lambda Web Adapter](https://github.com/awslabs/aws-lambda-web-adapter) (LWA) and is
-  exposed through a Function URL. A bearer token protects it.
+  exposed through a Function URL. A static bearer token, an Entra ID access token, or both
+  protect it (see [Entra ID](#entra-id)).
 
 ```
 Client ──HTTPS──▶ Function URL (auth NONE, BUFFERED)
                     └─▶ LWA extension ──▶ bootstrap (axum on :8080)
                                             ├─ GET  /healthz   open
                                             ├─ GET  /version   open (git SHA of the build)
-                                            └─ POST /mcp       Bearer token → rmcp StreamableHttpService (JSON)
+                                            ├─ POST /mcp       Bearer token (static or Entra) → rmcp StreamableHttpService (JSON)
+                                            └─ /.well-known/oauth-*, /oauth/*   open, only with Entra configured
 ```
 
 ## Layout
@@ -27,10 +29,13 @@ Client ──HTTPS──▶ Function URL (auth NONE, BUFFERED)
 |---|---|
 | `src/lib.rs` | `SkillServer` (MCP handler), `Refresher` (S3 refresh), `build_router` (routes and middleware) |
 | `src/filter.rs` | `SkillFilter`: the `?skills=` filter that narrows which skills a request sees |
-| `src/auth.rs` | `BearerToken` (redacted in logs) and the `require_bearer` middleware on `/mcp` |
+| `src/auth.rs` | `BearerToken` (redacted in logs), `Auth` (static, Entra or both) and the `require_auth` middleware on `/mcp` |
+| `src/entra.rs` | `EntraConfig` and Entra ID access-token validation against keys fetched lazily from the JWKS URL |
+| `src/oauth.rs` | OAuth discovery metadata and the stateless authorize/token pass-through to Entra |
 | `src/source.rs` | `S3Source`: downloads `skills.tar.gz` and unpacks it safely under `/tmp` |
 | `src/main.rs` | Reads env vars, loads the catalog once, serves on `0.0.0.0:$PORT` |
-| `tests/http.rs` | Integration test: random port, checks auth, `skills/list` and `resources/read` |
+| `tests/http.rs` | Integration test: random port, checks auth (static and Entra against a fake Entra server), `skills/list` and `resources/read` |
+| `tests/fixtures/entra/` | Test-only RSA keys (PEM and JWK) to sign and verify Entra tokens in tests |
 | `skills/` | Skills to serve (sample: `hello`) |
 | `scripts/build.sh` | `cargo lambda build --release --arm64` → `dist/` (`bootstrap`, and `skills/` unless `--no-skills`) |
 | `scripts/deploy.sh` | `build.sh` + `terraform apply` (never uploads skills), then prints `/version` |
@@ -40,7 +45,11 @@ Client ──HTTPS──▶ Function URL (auth NONE, BUFFERED)
 
 | Var | Default | Meaning |
 |---|---|---|
-| `MCP_BEARER_TOKEN` | **required** | Token that `/mcp` requires (`Authorization: Bearer …`). The server refuses to start without it. |
+| `MCP_BEARER_TOKEN` | unset | Static token that `/mcp` accepts (`Authorization: Bearer …`). Set it, the four `ENTRA_*` vars, or both. With neither, the server refuses to start and names both options. |
+| `ENTRA_TENANT_ID` | unset | Entra ID tenant GUID. The server derives the issuer, JWKS, authorize and token URLs from it. |
+| `ENTRA_CLIENT_ID` | unset | Client ID (GUID) of the API app registration. Tokens must have it as `aud`. |
+| `ENTRA_REQUIRED_ROLE` | unset | App role value that tokens must carry in `roles`, e.g. `Skills.Reader`. |
+| `ENTRA_SCOPE` | unset | Scope advertised to clients, e.g. `api://<client id>/skills.read`. |
 | `SKILLS_DIR` | `./skills` | Bundled mode: skills root. It is `/var/task/skills` on Lambda. |
 | `SKILLS_S3_URI` | unset | `s3://bucket/key` of a skills `.tar.gz`. When set, it replaces `SKILLS_DIR` (S3 mode). |
 | `SKILLS_REFRESH_SECS` | `60` | S3 mode: minimum seconds between update checks. `0` means cold start only. |
@@ -49,6 +58,9 @@ Client ──HTTPS──▶ Function URL (auth NONE, BUFFERED)
 | `PORT` | `8080` | Listen port. |
 | `MCP_ALLOWED_HOSTS` | loopback | `Host` header allowlist used by rmcp against DNS rebinding. Unset means `localhost`/`127.0.0.1`/`::1`, `*` means any host, or give a comma-separated list. |
 | `RUST_LOG` | `info,rmcp=warn` | Log filter. Logs are JSON on stdout. |
+
+Set all four `ENTRA_*` vars or none. With only some set, the server refuses to start and names
+the missing ones.
 
 ## Local development
 
@@ -126,6 +138,7 @@ What gets created:
   Terraform does not add these automatically the way the console does. Without them every
   request gets a 403.
 - a random 48-character bearer token, passed to the function as `MCP_BEARER_TOKEN`
+- the `ENTRA_*` env vars, only for the `entra_*` variables you set (see [Entra ID](#entra-id))
 
 ### Skills from S3
 
@@ -214,6 +227,113 @@ be committed without the token. Each user sets it once:
 ```bash
 export SKILLS_MCP_TOKEN=$(terraform -chdir=terraform output -raw bearer_token)
 ```
+
+### Entra ID
+
+`/mcp` can also accept Entra ID access tokens. Users then log in from the MCP client, and only
+users who hold a configured app role get in. The static token keeps working when it is set.
+
+MCP clients cannot log in to Entra directly, so the server advertises itself as the OAuth
+authorization server and forwards the login to Entra without the `resource` parameter. See
+[ADR 0001](docs/documents/architecture/adr/0001-entra-id-auth-via-oauth-pass-through.md) and the
+facts in [docs/facts/entra-id/](docs/facts/entra-id/README.md) and
+[docs/facts/claude-code/](docs/facts/claude-code/README.md).
+
+```mermaid
+sequenceDiagram
+    participant C as Claude Code
+    participant S as skills-server
+    participant E as Entra ID
+    C->>S: POST /mcp (no token)
+    S-->>C: 401, resource_metadata=<base>/.well-known/oauth-protected-resource/mcp
+    C->>S: GET /.well-known/oauth-protected-resource/mcp
+    C->>S: GET /.well-known/oauth-authorization-server
+    C->>S: GET /oauth/authorize?...&resource=...
+    S-->>C: 302 to Entra authorize URL, without resource
+    C->>E: user logs in (browser)
+    E-->>C: code on http://localhost:33418/callback
+    C->>S: POST /oauth/token (code, resource)
+    S->>E: same form, without resource
+    E-->>S: access token
+    S-->>C: Entra status, Content-Type and body
+    C->>S: POST /mcp, Bearer <access token>
+    S->>E: GET JWKS (first Entra token only, then cached)
+    S-->>C: 200
+```
+
+#### Register the apps in Entra
+
+Create the app registrations by hand. Terraform does not manage them. The steps below follow the
+setup verified with Claude Code 2.1.332
+([fact](docs/facts/entra-id/entra-login-works-through-resource-stripping-pass-through.md)).
+
+1. Register the **API** app (single tenant). Its client ID is `ENTRA_CLIENT_ID`.
+2. In its manifest, set `requestedAccessTokenVersion` to `2`. The server accepts only v2 tokens.
+3. Under *Expose an API*, set the App ID URI `api://<api client id>` and add a scope, e.g.
+   `skills.read`. `api://<api client id>/skills.read` is `ENTRA_SCOPE`.
+4. Under *App roles*, add a role for users, e.g. `Skills.Reader`. This value is
+   `ENTRA_REQUIRED_ROLE`. The role value must differ from the scope value, ignoring case: `Skills.Read` next to scope `skills.read` fails with "It contains duplicate value"
+   ([fact](docs/facts/entra-id/entra-app-role-value-cannot-equal-scope-value.md)).
+5. In *Enterprise applications*, open the API app and assign the role to each user or group that
+   may use the skills. Users without the role get `403`.
+6. Register the **client** app as a public client with the redirect URI
+   `http://localhost:33418/callback`. Its client ID goes into the MCP client configuration.
+   <!-- TODO(owner): confirm whether the client app must be granted the API scope (API permissions) or can be the API app itself; the spike fact does not record it. -->
+
+#### Configure the server
+
+Set the four `entra_*` Terraform variables (all or none), then apply:
+
+```hcl
+entra_tenant_id     = "<tenant id>"
+entra_client_id     = "<api client id>"
+entra_required_role = "Skills.Reader"
+entra_scope         = "api://<api client id>/skills.read"
+```
+
+Terraform still generates the static token and sets `MCP_BEARER_TOKEN`. Locally, set the
+`ENTRA_*` env vars instead.
+
+#### Connect Claude Code
+
+Add the server with the client app ID and the callback port of the redirect URI:
+
+```bash
+claude mcp add --transport http --client-id <client app id> --callback-port 33418 skills "$URL"
+```
+
+Or, in `.mcp.json`, without a token header:
+
+<!-- TODO(owner): verify the `oauth` keys against the Claude Code docs; the spike verified only the `claude mcp add` command above. -->
+```json
+{
+  "mcpServers": {
+    "skills": {
+      "type": "http",
+      "url": "https://<url-id>.lambda-url.<region>.on.aws/mcp",
+      "oauth": {
+        "clientId": "<client app id>",
+        "callbackPort": 33418
+      }
+    }
+  }
+}
+```
+
+Claude Code opens the browser for the Entra login on first use. After a failed login attempt,
+it can keep the old OAuth endpoints for the same server name. Re-add the server under a new name
+to test metadata changes
+([fact](docs/facts/claude-code/claude-code-caches-oauth-endpoints-per-server-name.md)).
+
+How `/mcp` checks a token:
+- A token equal to the static token (constant-time compare) passes.
+- Otherwise the token must be an RS256 JWT signed by a key from the tenant JWKS, with exact
+  `iss` and `aud`, valid `exp` and `nbf` (60 s leeway), and the required role in `roles`.
+- No token or an invalid token gives `401`. With Entra configured, `WWW-Authenticate` adds
+  `resource_metadata="<base>/.well-known/oauth-protected-resource/mcp"`.
+- A valid token without the role gives `403` with `error="insufficient_scope"`.
+- If the JWKS cannot be fetched, the answer is `503` and a warning is logged.
+- `<base>` is `X-Forwarded-Proto` (default `http`) plus `://` plus the `Host` header.
 
 ### Host allowlist
 

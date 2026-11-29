@@ -94,6 +94,34 @@ variable "allowed_hosts" {
   default     = "*"
 }
 
+variable "entra_tenant_id" {
+  description = <<-EOT
+    Entra ID: tenant GUID. Set all four entra_* variables to accept Entra
+    access tokens on /mcp in addition to the bearer token; leave all null to
+    disable. The app registration is created outside Terraform (README).
+  EOT
+  type        = string
+  default     = null
+}
+
+variable "entra_client_id" {
+  description = "Entra ID: client ID of the API app registration (expected token audience)."
+  type        = string
+  default     = null
+}
+
+variable "entra_required_role" {
+  description = "Entra ID: app role value a user must hold, e.g. \"Skills.Reader\"."
+  type        = string
+  default     = null
+}
+
+variable "entra_scope" {
+  description = "Entra ID: scope advertised to clients, e.g. \"api://<client id>/skills.read\"."
+  type        = string
+  default     = null
+}
+
 variable "log_level" {
   description = "RUST_LOG filter for the server."
   type        = string

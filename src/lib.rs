@@ -1,11 +1,13 @@
 //! MCP server that exposes a folder of Agent Skills (SEP-2640) over
-//! Streamable HTTP, protected by a static bearer token.
+//! Streamable HTTP, protected by a static bearer token, Entra ID, or both.
 //!
 //! The crate is split into a library (this file) and a thin binary so that
 //! integration tests can build the exact same router the Lambda runs.
 
 mod auth;
+mod entra;
 mod filter;
+mod oauth;
 mod source;
 
 use std::{
@@ -37,7 +39,8 @@ use rmcp::{
 };
 use tokio::{sync::watch, time::Instant};
 
-pub use crate::auth::BearerToken;
+pub use crate::auth::{Auth, BearerToken};
+pub use crate::entra::EntraConfig;
 use crate::filter::{SkillFilter, Visible};
 pub use crate::source::{BoxFuture, S3Source, SkillSource};
 
@@ -187,8 +190,8 @@ impl AllowedHosts {
 /// Runtime configuration for [`build_router`].
 #[derive(Debug, Clone)]
 pub struct AppConfig {
-    /// Bearer token required on `/mcp`.
-    pub bearer_token: BearerToken,
+    /// How clients authenticate to `/mcp`.
+    pub auth: Auth,
     /// `Host` header values the MCP transport accepts.
     pub allowed_hosts: AllowedHosts,
 }
@@ -300,7 +303,8 @@ impl Refresher {
     }
 }
 
-/// Build the axum app: `/healthz` and `/version` (open), `/mcp` (bearer-protected).
+/// Build the axum app: `/healthz` and `/version` (open), `/mcp` (authenticated),
+/// and with Entra the OAuth discovery and pass-through routes (open).
 ///
 /// With a `refresher`, `/mcp` requests that pass auth may refresh the skills.
 pub fn build_router(
@@ -331,17 +335,17 @@ pub fn build_router(
     let mut protected = Router::new().route_service("/mcp", mcp);
     if let Some(refresher) = refresher {
         // Added before auth, so it runs after it (the last layer is outermost).
-        protected = protected.layer(middleware::from_fn_with_state(refresher, refresh));
+        protected = protected.route_layer(middleware::from_fn_with_state(refresher, refresh));
     }
-    let protected = protected.layer(middleware::from_fn_with_state(
-        config.bearer_token,
-        auth::require_bearer,
-    ));
+    let gate = Arc::new(auth::Gate::new(config.auth)?);
+    let oauth = gate.entra().cloned().map(oauth::routes);
+    let protected = protected.route_layer(middleware::from_fn_with_state(gate, auth::require_auth));
 
-    Ok(Router::new()
+    let router = Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route("/version", get(|| async { GIT_SHA }))
-        .merge(protected))
+        .merge(protected);
+    Ok(router.merge(oauth.unwrap_or_default()))
 }
 
 async fn refresh(State(refresher): State<Arc<Refresher>>, req: Request, next: Next) -> Response {

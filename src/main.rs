@@ -4,8 +4,8 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::Context;
 use skills_server::{
-    AllowedHosts, AppConfig, BearerToken, RefreshConfig, Refresher, S3Source, SkillSource,
-    build_router, load_catalog,
+    AllowedHosts, AppConfig, Auth, BearerToken, EntraConfig, RefreshConfig, Refresher, S3Source,
+    SkillSource, build_router, load_catalog,
 };
 use tracing_subscriber::EnvFilter;
 
@@ -20,8 +20,7 @@ async fn main() -> anyhow::Result<()> {
         .with_current_span(false)
         .init();
 
-    let bearer_token = BearerToken::new(std::env::var("MCP_BEARER_TOKEN").unwrap_or_default())
-        .context("MCP_BEARER_TOKEN must be set to a non-empty value")?;
+    let auth = auth_from_env(env_nonempty)?;
     let allowed_hosts = AllowedHosts::parse(std::env::var("MCP_ALLOWED_HOSTS").ok().as_deref());
 
     // Loaded once, outside the per-request factory: warm invocations reuse it.
@@ -67,7 +66,7 @@ async fn main() -> anyhow::Result<()> {
     let app = build_router(
         skills,
         AppConfig {
-            bearer_token,
+            auth,
             allowed_hosts,
         },
         refresher,
@@ -80,6 +79,61 @@ async fn main() -> anyhow::Result<()> {
         .with_graceful_shutdown(shutdown_signal())
         .await?;
     Ok(())
+}
+
+const LOGIN_URL: &str = "https://login.microsoftonline.com";
+const ENTRA_VARS: [&str; 4] = [
+    "ENTRA_TENANT_ID",
+    "ENTRA_CLIENT_ID",
+    "ENTRA_REQUIRED_ROLE",
+    "ENTRA_SCOPE",
+];
+
+/// Build [`Auth`] from `MCP_BEARER_TOKEN` and the `ENTRA_*` vars, read via `var`.
+fn auth_from_env(var: impl Fn(&str) -> Option<String>) -> anyhow::Result<Auth> {
+    let token = var("MCP_BEARER_TOKEN").map(BearerToken::new).transpose()?;
+    let entra = entra_from_env(&var)?;
+    match (token, entra) {
+        (Some(token), Some(entra)) => Ok(Auth::Both { token, entra }),
+        (Some(token), None) => Ok(Auth::Static(token)),
+        (None, Some(entra)) => Ok(Auth::Entra(entra)),
+        (None, None) => anyhow::bail!(
+            "no auth configured: set MCP_BEARER_TOKEN, or all of {}",
+            ENTRA_VARS.join(", ")
+        ),
+    }
+}
+
+/// `None` when no `ENTRA_*` var is set; an error when only some are.
+fn entra_from_env(var: impl Fn(&str) -> Option<String>) -> anyhow::Result<Option<EntraConfig>> {
+    let values = ENTRA_VARS.map(var);
+    if values.iter().all(Option::is_none) {
+        return Ok(None);
+    }
+    let [
+        Some(tenant),
+        Some(client_id),
+        Some(required_role),
+        Some(scope),
+    ] = values.clone()
+    else {
+        let missing: Vec<&str> = ENTRA_VARS
+            .iter()
+            .zip(&values)
+            .filter_map(|(name, value)| value.is_none().then_some(*name))
+            .collect();
+        anyhow::bail!("incomplete Entra config, missing: {}", missing.join(", "));
+    };
+    let tenant = tenant.trim();
+    Ok(Some(EntraConfig {
+        issuer: format!("{LOGIN_URL}/{tenant}/v2.0"),
+        jwks_url: format!("{LOGIN_URL}/{tenant}/discovery/v2.0/keys"),
+        authorize_url: format!("{LOGIN_URL}/{tenant}/oauth2/v2.0/authorize"),
+        token_url: format!("{LOGIN_URL}/{tenant}/oauth2/v2.0/token"),
+        client_id: client_id.trim().into(),
+        required_role: required_role.trim().into(),
+        scope: scope.trim().into(),
+    }))
 }
 
 fn env_nonempty(name: &str) -> Option<String> {
@@ -108,4 +162,75 @@ async fn shutdown_signal() {
     #[cfg(not(unix))]
     let _ = ctrl_c.await;
     tracing::info!("shutting down");
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::*;
+
+    fn env(vars: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let vars: HashMap<String, String> = vars
+            .iter()
+            .map(|(k, v)| ((*k).into(), (*v).into()))
+            .collect();
+        move |name| vars.get(name).cloned()
+    }
+
+    const ENTRA: [(&str, &str); 4] = [
+        ("ENTRA_TENANT_ID", "tid"),
+        ("ENTRA_CLIENT_ID", "cid"),
+        ("ENTRA_REQUIRED_ROLE", "Skills.Reader"),
+        ("ENTRA_SCOPE", "api://cid/skills.read"),
+    ];
+
+    #[test]
+    fn no_auth_names_both_options() {
+        let err = auth_from_env(env(&[])).unwrap_err().to_string();
+        assert!(err.contains("MCP_BEARER_TOKEN"), "{err}");
+        assert!(err.contains("ENTRA_TENANT_ID"), "{err}");
+    }
+
+    #[test]
+    fn partial_entra_config_names_the_missing_vars() {
+        let err = auth_from_env(env(&[("ENTRA_TENANT_ID", "tid")]))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("ENTRA_CLIENT_ID"), "{err}");
+        assert!(!err.contains("ENTRA_TENANT_ID"), "{err}");
+    }
+
+    #[test]
+    fn token_only_is_static() {
+        let auth = auth_from_env(env(&[("MCP_BEARER_TOKEN", "t")])).unwrap();
+        assert!(matches!(auth, Auth::Static(_)));
+    }
+
+    #[test]
+    fn entra_urls_are_derived_from_the_tenant() {
+        let Auth::Entra(entra) = auth_from_env(env(&ENTRA)).unwrap() else {
+            panic!("expected Entra only");
+        };
+        assert_eq!(entra.issuer, "https://login.microsoftonline.com/tid/v2.0");
+        assert_eq!(
+            entra.jwks_url,
+            "https://login.microsoftonline.com/tid/discovery/v2.0/keys"
+        );
+        assert_eq!(
+            entra.token_url,
+            "https://login.microsoftonline.com/tid/oauth2/v2.0/token"
+        );
+        assert_eq!(entra.client_id, "cid");
+    }
+
+    #[test]
+    fn token_and_entra_is_both() {
+        let mut vars = ENTRA.to_vec();
+        vars.push(("MCP_BEARER_TOKEN", "t"));
+        assert!(matches!(
+            auth_from_env(env(&vars)).unwrap(),
+            Auth::Both { .. }
+        ));
+    }
 }

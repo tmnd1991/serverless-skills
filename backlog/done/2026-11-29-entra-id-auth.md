@@ -220,21 +220,21 @@ dev-dependencies to dependencies (JWKS fetch and token forwarding), `serde`/`ser
 ## Tasks
 
 - [x] T1 — Spike: prove the Claude Code login against a real tenant. Done 2026-11-29; facts recorded.
-- [ ] T2 — `Auth` enum in `AppConfig`; `MCP_BEARER_TOKEN` optional. — AC-1, AC-2
-- [ ] T3 — `src/entra.rs`: `EntraConfig` (lib takes the URLs; `main.rs` derives them from the
+- [x] T2 — `Auth` enum in `AppConfig`; `MCP_BEARER_TOKEN` optional. — AC-1, AC-2
+- [x] T3 — `src/entra.rs`: `EntraConfig` (lib takes the URLs; `main.rs` derives them from the
   tenant ID) and token validation against a key set. Unit tests with locally signed tokens.
   (depends on T2) — AC-5, AC-6
-- [ ] T4 — JWKS fetcher: lazy fetch, cache, rate-limited refetch on unknown `kid`, 5 s timeout. (depends on T3) — AC-10, AC-11, AC-12
-- [ ] T5 — Middleware dispatch (static, then Entra), `401`/`403`/`503`, `resource_metadata`
+- [x] T4 — JWKS fetcher: lazy fetch, cache, rate-limited refetch on unknown `kid`, 5 s timeout. (depends on T3) — AC-10, AC-11, AC-12
+- [x] T5 — Middleware dispatch (static, then Entra), `401`/`403`/`503`, `resource_metadata`
   hint. It stays outside the refresher. (depends on T4) — AC-4, AC-5, AC-7, AC-9, AC-13
-- [ ] T6 — `src/oauth.rs`: both metadata documents, authorize redirect, token forwarding;
+- [x] T6 — `src/oauth.rs`: both metadata documents, authorize redirect, token forwarding;
   mounted only when Entra is configured. (depends on T3) — AC-1, AC-8, AC-14, AC-15, AC-16, AC-17
-- [ ] T7 — `main.rs` env parsing for `ENTRA_*`, partial-config error. (depends on T3) — AC-2, AC-3
-- [ ] T8 — Integration tests in `tests/http.rs` with a fake Entra server. (depends on T5, T6) — AC-1 to AC-17
-- [ ] T9 — Terraform: four optional variables, env vars set only when non-null; tfvars example. (depends on T7)
-- [ ] T10 — Docs: README (env table, Entra app registration steps, `.mcp.json` OAuth example),
+- [x] T7 — `main.rs` env parsing for `ENTRA_*`, partial-config error. (depends on T3) — AC-2, AC-3
+- [x] T8 — Integration tests in `tests/http.rs` with a fake Entra server. (depends on T5, T6) — AC-1 to AC-17
+- [x] T9 — Terraform: four optional variables, env vars set only when non-null; tfvars example. (depends on T7)
+- [x] T10 — Docs: README (env table, Entra app registration steps, `.mcp.json` OAuth example),
   ARCHITECTURE updates, ADR via `lab-architecture-decision-records`. (depends on T2–T9)
-- [ ] T11 — Deploy to the test tenant and verify AC-18 manually. (depends on T9)
+- [ ] T11 — Deploy to the test tenant and verify AC-18 manually. (depends on T9) Open: manual, after merge.
 
 ## Out of scope
 
