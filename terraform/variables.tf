@@ -86,7 +86,7 @@ variable "allowed_hosts" {
   description = <<-EOT
     Value of MCP_ALLOWED_HOSTS: Host headers the MCP transport accepts.
     "*" accepts any host (the Function URL hostname is only known after the
-    function exists, and the bearer token is the access control). After the
+    function exists, and auth is the access control). After the
     first apply you can pin it to the Function URL host, e.g.
     "abc123.lambda-url.eu-west-1.on.aws".
   EOT
@@ -105,5 +105,22 @@ variable "tags" {
   type        = map(string)
   default = {
     project = "skills-server"
+  }
+}
+
+variable "entra_tenant_id" {
+  description = "Entra ID tenant ID. Set with entra_client_id to require Entra access tokens instead of the static bearer token."
+  type        = string
+  default     = null
+}
+
+variable "entra_client_id" {
+  description = "Application (client) ID of the Entra app registration that exposes the mcp.access scope."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = (var.entra_client_id == null) == (var.entra_tenant_id == null)
+    error_message = "Set entra_tenant_id and entra_client_id together."
   }
 }

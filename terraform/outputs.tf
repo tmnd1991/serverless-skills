@@ -9,8 +9,8 @@ output "mcp_endpoint" {
 }
 
 output "bearer_token" {
-  description = "Bearer token for the Authorization header. Read with: terraform output -raw bearer_token"
-  value       = random_password.bearer.result
+  description = "Bearer token for the Authorization header (null with Entra ID). Read with: terraform output -raw bearer_token"
+  value       = one(random_password.bearer[*].result)
   sensitive   = true
 }
 

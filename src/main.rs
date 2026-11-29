@@ -2,8 +2,8 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::Context;
 use skills_server::{
-    AllowedHosts, AppConfig, RefreshConfig, Refresher, S3Source, SkillSource, build_router,
-    load_catalog,
+    AllowedHosts, AppConfig, Auth, OAuthConfig, RefreshConfig, Refresher, S3Source, SkillSource,
+    build_router, load_catalog,
 };
 use tracing_subscriber::EnvFilter;
 
@@ -18,10 +18,21 @@ async fn main() -> anyhow::Result<()> {
         .with_current_span(false)
         .init();
 
-    let bearer_token = std::env::var("MCP_BEARER_TOKEN")
-        .ok()
-        .filter(|t| !t.is_empty())
-        .context("MCP_BEARER_TOKEN must be set to a non-empty value")?;
+    let auth = match (
+        env_nonempty("ENTRA_TENANT_ID"),
+        env_nonempty("ENTRA_CLIENT_ID"),
+    ) {
+        (Some(tenant), Some(client)) => {
+            let mut cfg = OAuthConfig::entra(&tenant, &client);
+            cfg.resource = env_nonempty("OAUTH_RESOURCE");
+            Auth::OAuth(cfg)
+        }
+        (None, None) => Auth::Bearer(
+            env_nonempty("MCP_BEARER_TOKEN")
+                .context("set MCP_BEARER_TOKEN, or ENTRA_TENANT_ID and ENTRA_CLIENT_ID")?,
+        ),
+        _ => anyhow::bail!("ENTRA_TENANT_ID and ENTRA_CLIENT_ID must be set together"),
+    };
     let allowed_hosts = AllowedHosts::parse(std::env::var("MCP_ALLOWED_HOSTS").ok().as_deref());
 
     // Loaded once, outside the per-request factory: warm invocations reuse it.
@@ -60,12 +71,16 @@ async fn main() -> anyhow::Result<()> {
             (skills, None)
         }
     };
-    tracing::info!(?allowed_hosts, "starting");
+    tracing::info!(
+        ?allowed_hosts,
+        oauth = matches!(auth, Auth::OAuth(_)),
+        "starting"
+    );
 
     let app = build_router(
         skills,
         AppConfig {
-            bearer_token,
+            auth,
             allowed_hosts,
         },
         refresher,

@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use serde_json::{Value, json};
-use skills_server::{AllowedHosts, AppConfig, build_router, load_catalog};
+use skills_server::{AllowedHosts, AppConfig, Auth, build_router, load_catalog};
 
 const TOKEN: &str = "test-token-123";
 const PROTOCOL: &str = "2026-07-28";
@@ -18,7 +18,7 @@ async fn spawn_server_at(dir: &Path) -> String {
     let app = build_router(
         skills,
         AppConfig {
-            bearer_token: TOKEN.into(),
+            auth: Auth::Bearer(TOKEN.into()),
             allowed_hosts: AllowedHosts::Loopback,
         },
         None,

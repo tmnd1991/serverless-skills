@@ -11,12 +11,13 @@ redeploy (see [Skills from S3](#skills-from-s3)).
   invocation stands alone.
 - The server is a plain axum app. On Lambda it runs behind the
   [AWS Lambda Web Adapter](https://github.com/awslabs/aws-lambda-web-adapter) (LWA) and is
-  exposed through a Function URL. A bearer token protects it.
+  exposed through a Function URL. A static bearer token or Entra ID (OAuth2) protects it.
 
 ```
 Client ──HTTPS──▶ Function URL (auth NONE, BUFFERED)
                     └─▶ LWA extension ──▶ bootstrap (axum on :8080)
                                             ├─ GET  /healthz   open
+                                            ├─ GET  /.well-known/oauth-protected-resource   open (OAuth mode)
                                             └─ POST /mcp       Bearer token → rmcp StreamableHttpService (JSON)
 ```
 
@@ -37,7 +38,9 @@ Client ──HTTPS──▶ Function URL (auth NONE, BUFFERED)
 
 | Var | Default | Meaning |
 |---|---|---|
-| `MCP_BEARER_TOKEN` | **required** | Token that `/mcp` requires (`Authorization: Bearer …`). The server refuses to start without it. |
+| `MCP_BEARER_TOKEN` | required without Entra | Token that `/mcp` requires (`Authorization: Bearer …`). |
+| `ENTRA_TENANT_ID`, `ENTRA_CLIENT_ID` | unset | Set both to require Entra ID access tokens instead (see [Entra ID](#entra-id-oauth2)). |
+| `OAUTH_RESOURCE` | `<scheme>://<host>/mcp` | Overrides `resource` in the protected resource metadata. |
 | `SKILLS_DIR` | `./skills` | Bundled mode: skills root. It is `/var/task/skills` on Lambda. |
 | `SKILLS_S3_URI` | unset | `s3://bucket/key` of a skills `.tar.gz`. When set, it replaces `SKILLS_DIR` (S3 mode). |
 | `SKILLS_REFRESH_SECS` | `60` | S3 mode: minimum seconds between update checks. `0` means cold start only. |
@@ -187,6 +190,36 @@ token is the access control. To pin it after the first apply:
 ```bash
 terraform apply -var "allowed_hosts=$(terraform output -raw function_url | sed -E 's#https://([^/]+)/#\1#')"
 ```
+
+### Entra ID (OAuth2)
+
+In OAuth mode the server is an OAuth2 resource server, as the MCP authorization spec describes:
+it checks Entra v2 access tokens (signature via JWKS, `iss`, `aud`, `exp`, and `scp` containing
+`mcp.access`). It also serves RFC 9728 metadata at `/.well-known/oauth-protected-resource`, and
+its 401s point there, so MCP clients find Entra on their own.
+
+1. Create an app registration (single tenant).
+2. **Expose an API**: accept the default Application ID URI `api://<client-id>` and add the scope
+   `mcp.access`.
+3. **Manifest**: set `"requestedAccessTokenVersion": 2`. Without it, Entra issues v1 tokens,
+   which this server rejects.
+4. **Authentication** → add platform *Mobile and desktop applications* with redirect
+   `http://localhost:8080/callback`, and enable *Allow public client flows*.
+5. Deploy with `-var entra_tenant_id=<tenant> -var entra_client_id=<client-id>`. This drops the
+   static token.
+
+Entra supports neither dynamic client registration nor client ID metadata documents, so give
+clients the client ID. For Claude Code:
+
+```json
+{ "mcpServers": { "skills": {
+  "type": "http", "url": "<mcp_endpoint>",
+  "oauth": { "clientId": "<client-id>", "callbackPort": 8080 }
+} } }
+```
+
+If Entra rejects the login with `AADSTS9010010` (the `resource` parameter doesn't match the
+scope), set `OAUTH_RESOURCE=api://<client-id>`.
 
 ### Rotate the token
 

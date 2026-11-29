@@ -28,9 +28,21 @@ data "archive_file" "lambda" {
   output_path = "${path.module}/build/${var.function_name}.zip"
 }
 
-# --- Auth token -----------------------------------------------------------------
+# --- Auth -----------------------------------------------------------------------
 
+locals {
+  oauth = var.entra_tenant_id != null
+  auth_env = local.oauth ? {
+    ENTRA_TENANT_ID = var.entra_tenant_id
+    ENTRA_CLIENT_ID = var.entra_client_id
+    } : {
+    MCP_BEARER_TOKEN = random_password.bearer[0].result
+  }
+}
+
+# Static token, only when Entra ID is not configured.
 resource "random_password" "bearer" {
+  count   = local.oauth ? 0 : 1
   length  = 48
   special = false
 }
@@ -118,12 +130,11 @@ resource "aws_lambda_function" "server" {
   layers           = [local.lwa_layer_arn]
 
   environment {
-    variables = merge(local.skills_env, {
+    variables = merge(local.skills_env, local.auth_env, {
       # LWA: the app (bootstrap) listens on this port; LWA proxies to it.
       AWS_LWA_PORT                 = "8080"
       PORT                         = "8080"
       AWS_LWA_READINESS_CHECK_PATH = "/healthz"
-      MCP_BEARER_TOKEN             = random_password.bearer.result
       MCP_ALLOWED_HOSTS            = var.allowed_hosts
       RUST_LOG                     = var.log_level
     })
@@ -145,7 +156,7 @@ resource "aws_lambda_function" "server" {
 
 resource "aws_lambda_function_url" "server" {
   function_name      = aws_lambda_function.server.function_name
-  authorization_type = "NONE" # protected by the bearer token in the app
+  authorization_type = "NONE" # protected by the app (bearer token or Entra ID)
   invoke_mode        = "BUFFERED"
 }
 

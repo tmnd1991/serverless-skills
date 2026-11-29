@@ -1,9 +1,10 @@
 //! MCP server that exposes a folder of Agent Skills (SEP-2640) over
-//! Streamable HTTP, protected by a static bearer token.
+//! Streamable HTTP, protected by a static bearer token or OAuth2 (Entra ID).
 //!
 //! The crate is split into a library (this file) and a thin binary so that
 //! integration tests can build the exact same router the Lambda runs.
 
+pub mod auth;
 pub mod filter;
 pub mod source;
 
@@ -16,9 +17,8 @@ use std::{
 use axum::{
     Router,
     extract::{Request, State},
-    http::{StatusCode, header},
     middleware::{self, Next},
-    response::{IntoResponse, Response},
+    response::Response,
     routing::get,
 };
 use rmcp::{
@@ -35,9 +35,9 @@ use rmcp::{
         StreamableHttpServerConfig, StreamableHttpService, session::never::NeverSessionManager,
     },
 };
-use subtle::ConstantTimeEq;
 use tokio::{sync::watch, time::Instant};
 
+pub use auth::{Auth, OAuthConfig};
 pub use filter::SkillFilter;
 use filter::Visible;
 pub use source::{S3Source, SkillSource};
@@ -150,7 +150,7 @@ pub enum AllowedHosts {
     #[default]
     Loopback,
     /// Accept any host. Used behind a Lambda Function URL, whose hostname is
-    /// only known after the function exists; the bearer token is the gate.
+    /// only known after the function exists; auth is the gate.
     Any,
     /// Accept exactly these hosts (optionally `host:port`).
     List(Vec<String>),
@@ -177,8 +177,8 @@ impl AllowedHosts {
 /// Runtime configuration for [`build_router`].
 #[derive(Debug, Clone)]
 pub struct AppConfig {
-    /// Bearer token required on `/mcp`.
-    pub bearer_token: String,
+    /// How `/mcp` requests are authenticated.
+    pub auth: Auth,
     pub allowed_hosts: AllowedHosts,
 }
 
@@ -291,7 +291,8 @@ impl Refresher {
     }
 }
 
-/// Build the axum app: `/healthz` (open) and `/mcp` (bearer-protected).
+/// Build the axum app: `/healthz` and the OAuth metadata (open) and `/mcp`
+/// (protected).
 ///
 /// With a `refresher`, `/mcp` requests that pass auth may refresh the skills.
 pub fn build_router(
@@ -299,10 +300,7 @@ pub fn build_router(
     config: AppConfig,
     refresher: Option<Arc<Refresher>>,
 ) -> anyhow::Result<Router> {
-    anyhow::ensure!(
-        !config.bearer_token.is_empty(),
-        "bearer token must not be empty"
-    );
+    let verifier = Arc::new(auth::Verifier::new(config.auth)?);
 
     // The config struct is `#[non_exhaustive]`, so set fields on a default.
     let mut transport = StreamableHttpServerConfig::default();
@@ -324,45 +322,28 @@ pub fn build_router(
         transport,
     );
 
-    let token: Arc<[u8]> = config.bearer_token.into_bytes().into();
     let mut protected = Router::new().route_service("/mcp", mcp);
     if let Some(refresher) = refresher {
         // Added before auth, so it runs after it (the last layer is outermost).
         protected = protected.layer(middleware::from_fn_with_state(refresher, refresh));
     }
-    let protected = protected.layer(middleware::from_fn_with_state(token, require_bearer));
+    let protected = protected.layer(middleware::from_fn_with_state(
+        verifier.clone(),
+        auth::require_auth,
+    ));
 
+    // Clients may also probe the path-suffixed form for resource `/mcp`.
+    let metadata = get(auth::metadata).with_state(verifier);
     Ok(Router::new()
         .route("/healthz", get(|| async { "ok" }))
+        .route(auth::METADATA_PATH, metadata.clone())
+        .route(&format!("{}/mcp", auth::METADATA_PATH), metadata)
         .merge(protected))
 }
 
 async fn refresh(State(refresher): State<Arc<Refresher>>, req: Request, next: Next) -> Response {
     refresher.maybe_refresh().await;
     next.run(req).await
-}
-
-async fn require_bearer(State(token): State<Arc<[u8]>>, req: Request, next: Next) -> Response {
-    let presented = req
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| {
-            let (scheme, rest) = v.split_once(' ')?;
-            scheme.eq_ignore_ascii_case("bearer").then(|| rest.trim())
-        });
-
-    // `ct_eq` on slices of different length returns false without leaking
-    // the position of the first differing byte.
-    match presented {
-        Some(p) if bool::from(p.as_bytes().ct_eq(&token)) => next.run(req).await,
-        _ => (
-            StatusCode::UNAUTHORIZED,
-            [(header::WWW_AUTHENTICATE, "Bearer")],
-            "unauthorized",
-        )
-            .into_response(),
-    }
 }
 
 #[cfg(test)]

@@ -25,10 +25,13 @@ aws-sdk-s3 = { version = "1.162.0", default-features = false, features = ["defau
 flate2 = "1.1.11"
 tar = { version = "0.4.46", default-features = false }
 globset = "0.4.22"
-
-[dev-dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde_json = "1"
+
+[dev-dependencies]
+jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs", "use_pem"] }
 tempfile = "3.27.0"
 
 [profile.release]
