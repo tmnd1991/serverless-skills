@@ -251,6 +251,10 @@ flowchart TB
 - **Authorization:** an Entra token must carry `ENTRA_REQUIRED_ROLE` in `roles`, otherwise `403`
   with `error="insufficient_scope"`. Scopes (`scp`) are not checked. A valid token, static or
   Entra, sees every skill. `?skills=` only narrows the view.
+- **Challenge headers on Lambda:** the Function URL renames `WWW-Authenticate` to
+  `x-amzn-Remapped-www-authenticate`, so deployed clients see neither `resource_metadata` nor
+  `insufficient_scope`. They find the login through the `/.well-known` routes instead
+  ([fact](facts/aws-lambda/function-url-remaps-www-authenticate-header.md)).
 - **Token lifecycle:** Terraform generates a random 48-character static token (`random_password`)
   and passes it as `MCP_BEARER_TOKEN`. Rotate with
   `terraform apply -replace=random_password.bearer`. Clients should read it from an env var

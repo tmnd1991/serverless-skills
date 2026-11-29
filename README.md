@@ -280,6 +280,20 @@ setup verified with Claude Code 2.1.332
    `http://localhost:33418/callback`. Its client ID goes into the MCP client configuration.
    The verified setup uses a client app separate from the API app.
    <!-- TODO(owner): confirm whether the client app must be granted the API scope under API permissions; no fact records it. -->
+7. For GitHub Copilot, also add the redirect URI `http://127.0.0.1/` to the client app. Copilot
+   uses `http://127.0.0.1:<random port>/`, and Entra ignores the port of loopback redirect URIs
+   ([fact](docs/facts/entra-id/entra-ignores-port-of-127-0-0-1-loopback-redirect-uri.md)).
+   The portal can reject `http` loopback URIs, so use the Azure CLI. The flag replaces the whole
+   list, so pass every redirect URI:
+
+   ```bash
+   az login --tenant <tenant id>
+   az ad app update --id <client app id> \
+     --public-client-redirect-uris "http://localhost:33418/callback" "http://127.0.0.1/"
+   az ad app show --id <client app id> --query publicClient.redirectUris
+   ```
+
+   Without this entry, Copilot fails with `AADSTS50011: The redirect URI 'http://127.0.0.1:<port>/' ... does not match the redirect URIs configured for the application`.
 
 #### Configure the server
 
@@ -333,6 +347,10 @@ How `/mcp` checks a token:
 - No token or an invalid token gives `401`. With Entra configured, `WWW-Authenticate` adds
   `resource_metadata="<base>/.well-known/oauth-protected-resource/mcp"`.
 - A valid token without the role gives `403` with `error="insufficient_scope"`.
+- Behind the Function URL, clients receive `WWW-Authenticate` as
+  `x-amzn-Remapped-www-authenticate`. They discover the login through the `/.well-known` routes
+  instead. Read that header when you debug a `401` or `403` with `curl`
+  ([fact](docs/facts/aws-lambda/function-url-remaps-www-authenticate-header.md)).
 - If the JWKS cannot be fetched, the answer is `503` and a warning is logged.
 - `<base>` is `X-Forwarded-Proto` (default `http`) plus `://` plus the `Host` header.
 
