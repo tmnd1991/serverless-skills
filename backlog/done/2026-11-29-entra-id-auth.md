@@ -234,7 +234,8 @@ dev-dependencies to dependencies (JWKS fetch and token forwarding), `serde`/`ser
 - [x] T9 — Terraform: four optional variables, env vars set only when non-null; tfvars example. (depends on T7)
 - [x] T10 — Docs: README (env table, Entra app registration steps, `.mcp.json` OAuth example),
   ARCHITECTURE updates, ADR via `lab-architecture-decision-records`. (depends on T2–T9)
-- [ ] T11 — Deploy to the test tenant and verify AC-18 manually. (depends on T9) Open: manual, after merge.
+- [ ] T11 — Deploy to the test tenant and verify AC-18 manually. (depends on T9) Positive case verified
+  2026-11-29 on the deployed function via `.mcp.json`. Open: the `403` case for a user without the role.
 
 ## Out of scope
 

@@ -278,7 +278,8 @@ setup verified with Claude Code 2.1.332
    may use the skills. Users without the role get `403`.
 6. Register the **client** app as a public client with the redirect URI
    `http://localhost:33418/callback`. Its client ID goes into the MCP client configuration.
-   <!-- TODO(owner): confirm whether the client app must be granted the API scope (API permissions) or can be the API app itself; the spike fact does not record it. -->
+   The verified setup uses a client app separate from the API app.
+   <!-- TODO(owner): confirm whether the client app must be granted the API scope under API permissions; no fact records it. -->
 
 #### Configure the server
 
@@ -302,9 +303,9 @@ Add the server with the client app ID and the callback port of the redirect URI:
 claude mcp add --transport http --client-id <client app id> --callback-port 33418 skills "$URL"
 ```
 
-Or, in `.mcp.json`, without a token header:
+Or, in `.mcp.json`, without a token header. A `?skills=` filter on the URL still works
+([fact](docs/facts/claude-code/claude-code-mcp-json-oauth-block-completes-entra-login.md)):
 
-<!-- TODO(owner): verify the `oauth` keys against the Claude Code docs; the spike verified only the `claude mcp add` command above. -->
 ```json
 {
   "mcpServers": {
