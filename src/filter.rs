@@ -11,17 +11,18 @@ use axum::{extract::Query, http::request::Parts};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use rmcp::{ErrorData, model::Skill};
 
-pub const PARAM: &str = "skills";
+const PARAM: &str = "skills";
 
+/// Include and exclude globs over skill names.
 #[derive(Debug)]
-pub struct SkillFilter {
+pub(crate) struct SkillFilter {
     include: Option<GlobSet>,
     exclude: GlobSet,
 }
 
 impl SkillFilter {
     /// Parse a pattern list such as `git-*,aws-*,!aws-legacy`.
-    pub fn parse(spec: &str) -> Result<Self, globset::Error> {
+    pub(crate) fn parse(spec: &str) -> Result<Self, globset::Error> {
         let (mut include, mut exclude) = (GlobSetBuilder::new(), GlobSetBuilder::new());
         let mut any_include = false;
         for pat in spec.split(',').map(str::trim).filter(|p| !p.is_empty()) {
@@ -40,7 +41,7 @@ impl SkillFilter {
     }
 
     /// The filter carried by an HTTP request, if any.
-    pub fn from_parts(parts: &Parts) -> Result<Option<Self>, ErrorData> {
+    pub(crate) fn from_parts(parts: &Parts) -> Result<Option<Self>, ErrorData> {
         let Ok(Query(query)) = Query::<HashMap<String, String>>::try_from_uri(&parts.uri) else {
             return Err(ErrorData::invalid_params("malformed query string", None));
         };
@@ -51,26 +52,37 @@ impl SkillFilter {
             .map_err(|e| ErrorData::invalid_params(format!("invalid `{PARAM}` filter: {e}"), None))
     }
 
-    pub fn allows(&self, name: &str) -> bool {
+    /// Whether the skill called `name` is visible.
+    pub(crate) fn allows(&self, name: &str) -> bool {
         self.include.as_ref().is_none_or(|i| i.is_match(name)) && !self.exclude.is_match(name)
     }
 }
 
 /// The skills a request may see, and which resource URIs belong to them.
-pub struct Visible {
-    /// Every skill's root URI (`skill://dir`), paired with its visibility.
-    roots: Vec<(String, bool)>,
-    pub skills: Vec<Skill>,
+pub(crate) struct Visible {
+    /// Every skill's root, visible or not.
+    roots: Vec<Root>,
+    /// The visible skills.
+    pub(crate) skills: Vec<Skill>,
+}
+
+/// A skill's root URI (`skill://dir`) and whether the request may see it.
+struct Root {
+    uri: String,
+    visible: bool,
 }
 
 impl Visible {
-    pub fn new(all: Vec<Skill>, filter: Option<&SkillFilter>) -> Self {
+    pub(crate) fn new(all: Vec<Skill>, filter: Option<&SkillFilter>) -> Self {
         let mut roots = Vec::with_capacity(all.len());
         let mut skills = Vec::with_capacity(all.len());
         for skill in all {
             let visible = filter.is_none_or(|f| f.allows(&skill.frontmatter.name));
             let root = skill.uri.strip_suffix("/SKILL.md").unwrap_or(&skill.uri);
-            roots.push((root.to_owned(), visible));
+            roots.push(Root {
+                uri: root.to_owned(),
+                visible,
+            });
             if visible {
                 skills.push(skill);
             }
@@ -80,15 +92,15 @@ impl Visible {
 
     /// Whether `uri` lies in a visible skill. With nested skills the
     /// innermost (longest) root owns the URI.
-    pub fn allows_uri(&self, uri: &str) -> bool {
+    pub(crate) fn allows_uri(&self, uri: &str) -> bool {
         self.roots
             .iter()
-            .filter(|(root, _)| {
-                uri.strip_prefix(root.as_str())
+            .filter(|root| {
+                uri.strip_prefix(root.uri.as_str())
                     .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
             })
-            .max_by_key(|(root, _)| root.len())
-            .is_some_and(|(_, visible)| *visible)
+            .max_by_key(|root| root.uri.len())
+            .is_some_and(|root| root.visible)
     }
 }
 
@@ -115,7 +127,16 @@ mod tests {
     #[test]
     fn uri_ownership_prefers_innermost_skill() {
         let v = Visible {
-            roots: vec![("skill://a".into(), true), ("skill://a/b".into(), false)],
+            roots: vec![
+                Root {
+                    uri: "skill://a".into(),
+                    visible: true,
+                },
+                Root {
+                    uri: "skill://a/b".into(),
+                    visible: false,
+                },
+            ],
             skills: vec![],
         };
         assert!(v.allows_uri("skill://a"));

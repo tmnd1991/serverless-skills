@@ -1,0 +1,10 @@
+allow-unwrap-in-tests = true
+allow-panic-in-tests = true
+disallowed-methods = [
+    { path = "std::env::set_var", reason = "unsafe in edition 2024 and racy in tests: pass the value in" },
+    { path = "std::env::remove_var", reason = "unsafe in edition 2024 and racy in tests: pass the value in" },
+]
+disallowed-types = [
+    { path = "std::sync::LazyLock", reason = "no global state: build it in main and pass it down" },
+    { path = "std::sync::OnceLock", reason = "no global state: build it in main and pass it down" },
+]

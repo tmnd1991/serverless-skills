@@ -4,7 +4,7 @@ How to propose, write and merge changes to the skills-server repository.
 
 Documentation changes follow [docs guidelines](agent-instructions/DOCS_GUIDELINES.md).
 
-Code changes follow [coding guidelines](agent-instructions/CODING_GUIDELINES.md).
+Code changes follow [coding guidelines](agent-instructions/CODING_GUIDELINES.md) and [Rust guidelines](agent-instructions/RUST_GUIDELINES.md).
 
 Issues follow [issue tracking](agent-instructions/ISSUE_TRACKING.md).
 

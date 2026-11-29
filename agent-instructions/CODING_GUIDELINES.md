@@ -24,6 +24,7 @@ The quality gates. Agents run exactly these.
 - `scripts/check.sh [--fix]`: fast feedback loop. Runs `cargo fmt --check`,
   `cargo clippy --all-targets -- -D warnings` and `cargo test`.
   `--fix` first runs `cargo fmt` and `cargo clippy --fix`.
+  Lint levels live in `Cargo.toml` `[lints]` and `clippy.toml`.
 - `scripts/check-full.sh`: run before a pull request and after large changes.
   Runs `scripts/check.sh`, then `terraform fmt -check -recursive`, `terraform init -backend=false`
   and `terraform validate`.
@@ -43,13 +44,8 @@ Version Control: see [VERSION_CONTROL.md](./VERSION_CONTROL.md).
 - Follow SOLID, KISS and YAGNI principles.
 - Compose small types. Add a trait only at a seam that needs a second implementation.
   Example: `SkillSource` lets tests replace S3 with a fake.
-- Keep types immutable by default. Use `mut` and interior mutability (`Mutex`, atomics) only where state changes.
-- Express intent through names. Comments and doc comments explain why, not what.
-- Return errors with `anyhow::Result` and add context with `anyhow::Context`.
-  Do not use `unwrap()` outside tests. Use `expect("<reason>")` only where failure is a bug.
-- Log with `tracing` macros and structured fields. Logs are JSON on stdout.
-- Code must pass `cargo fmt` and `cargo clippy --all-targets -- -D warnings` with no `#[allow]` added
-  unless a comment states why.
+- Write Rust as [RUST_GUIDELINES.md](./RUST_GUIDELINES.md) states: types, errors, configuration, logging and lints.
+- `#[allow]` is forbidden; use `#[expect(..., reason = "...")]`.
 
 ---
 

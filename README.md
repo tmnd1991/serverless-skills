@@ -26,6 +26,8 @@ Client ──HTTPS──▶ Function URL (auth NONE, BUFFERED)
 | Path | What |
 |---|---|
 | `src/lib.rs` | `SkillServer` (MCP handler), `Refresher` (S3 refresh), `build_router` (routes and middleware) |
+| `src/filter.rs` | `SkillFilter`: the `?skills=` filter that narrows which skills a request sees |
+| `src/auth.rs` | `BearerToken` (redacted in logs) and the `require_bearer` middleware on `/mcp` |
 | `src/source.rs` | `S3Source`: downloads `skills.tar.gz` and unpacks it safely under `/tmp` |
 | `src/main.rs` | Reads env vars, loads the catalog once, serves on `0.0.0.0:$PORT` |
 | `tests/http.rs` | Integration test: random port, checks auth, `skills/list` and `resources/read` |

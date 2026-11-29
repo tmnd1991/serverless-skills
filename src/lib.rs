@@ -4,8 +4,9 @@
 //! The crate is split into a library (this file) and a thin binary so that
 //! integration tests can build the exact same router the Lambda runs.
 
-pub mod filter;
-pub mod source;
+mod auth;
+mod filter;
+mod source;
 
 use std::{
     path::Path,
@@ -16,9 +17,8 @@ use std::{
 use axum::{
     Router,
     extract::{Request, State},
-    http::{StatusCode, header},
     middleware::{self, Next},
-    response::{IntoResponse, Response},
+    response::Response,
     routing::get,
 };
 use rmcp::{
@@ -35,11 +35,11 @@ use rmcp::{
         StreamableHttpServerConfig, StreamableHttpService, session::never::NeverSessionManager,
     },
 };
-use subtle::ConstantTimeEq;
 use tokio::{sync::watch, time::Instant};
 
-pub use filter::SkillFilter;
-use filter::Visible;
+pub use crate::auth::BearerToken;
+use crate::filter::{SkillFilter, Visible};
+pub use crate::source::{BoxFuture, S3Source, SkillSource};
 
 /// Git commit the binary was built from (`GIT_SHA` at compile time, set by
 /// `scripts/build.sh`), or `"unknown"`.
@@ -47,16 +47,15 @@ pub const GIT_SHA: &str = match option_env!("GIT_SHA") {
     Some(sha) => sha,
     None => "unknown",
 };
-pub use source::{S3Source, SkillSource};
 
 /// MCP handler backed by a [`SkillCatalog`] loaded once at startup.
 #[derive(Clone)]
-pub struct SkillServer {
+struct SkillServer {
     skills: Arc<SkillCatalog>,
 }
 
 impl SkillServer {
-    pub fn new(skills: Arc<SkillCatalog>) -> Self {
+    fn new(skills: Arc<SkillCatalog>) -> Self {
         Self { skills }
     }
 }
@@ -189,7 +188,8 @@ impl AllowedHosts {
 #[derive(Debug, Clone)]
 pub struct AppConfig {
     /// Bearer token required on `/mcp`.
-    pub bearer_token: String,
+    pub bearer_token: BearerToken,
+    /// `Host` header values the MCP transport accepts.
     pub allowed_hosts: AllowedHosts,
 }
 
@@ -202,7 +202,7 @@ pub fn load_catalog(dir: &Path) -> anyhow::Result<Arc<SkillCatalog>> {
 /// Timing knobs for [`Refresher`].
 #[derive(Debug, Clone)]
 pub struct RefreshConfig {
-    /// Minimum time between two refresh starts; zero disables refreshing.
+    /// Minimum time between two refresh starts. Zero checks on every request.
     pub interval: Duration,
     /// How long a request waits for an in-flight refresh before using the
     /// current skills.
@@ -251,14 +251,12 @@ impl Refresher {
     }
 
     /// Start a refresh if one is due, then wait (bounded) for the in-flight one.
-    pub async fn maybe_refresh(self: &Arc<Self>) {
+    pub(crate) async fn maybe_refresh(self: &Arc<Self>) {
         let rx = {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             match &state.inflight {
                 Some(rx) => Some(rx.clone()),
-                None if !self.config.interval.is_zero()
-                    && state.last_start.elapsed() >= self.config.interval =>
-                {
+                None if state.last_start.elapsed() >= self.config.interval => {
                     // Stamp the start, not the end, so a slow or failing
                     // source is retried once per interval, not per request.
                     state.last_start = Instant::now();
@@ -310,11 +308,6 @@ pub fn build_router(
     config: AppConfig,
     refresher: Option<Arc<Refresher>>,
 ) -> anyhow::Result<Router> {
-    anyhow::ensure!(
-        !config.bearer_token.is_empty(),
-        "bearer token must not be empty"
-    );
-
     // The config struct is `#[non_exhaustive]`, so set fields on a default.
     let mut transport = StreamableHttpServerConfig::default();
     // Plain JSON responses: Lambda Function URLs buffer the response.
@@ -335,13 +328,15 @@ pub fn build_router(
         transport,
     );
 
-    let token: Arc<[u8]> = config.bearer_token.into_bytes().into();
     let mut protected = Router::new().route_service("/mcp", mcp);
     if let Some(refresher) = refresher {
         // Added before auth, so it runs after it (the last layer is outermost).
         protected = protected.layer(middleware::from_fn_with_state(refresher, refresh));
     }
-    let protected = protected.layer(middleware::from_fn_with_state(token, require_bearer));
+    let protected = protected.layer(middleware::from_fn_with_state(
+        config.bearer_token,
+        auth::require_bearer,
+    ));
 
     Ok(Router::new()
         .route("/healthz", get(|| async { "ok" }))
@@ -354,29 +349,6 @@ async fn refresh(State(refresher): State<Arc<Refresher>>, req: Request, next: Ne
     next.run(req).await
 }
 
-async fn require_bearer(State(token): State<Arc<[u8]>>, req: Request, next: Next) -> Response {
-    let presented = req
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| {
-            let (scheme, rest) = v.split_once(' ')?;
-            scheme.eq_ignore_ascii_case("bearer").then(|| rest.trim())
-        });
-
-    // `ct_eq` on slices of different length returns false without leaking
-    // the position of the first differing byte.
-    match presented {
-        Some(p) if bool::from(p.as_bytes().ct_eq(&token)) => next.run(req).await,
-        _ => (
-            StatusCode::UNAUTHORIZED,
-            [(header::WWW_AUTHENTICATE, "Bearer")],
-            "unauthorized",
-        )
-            .into_response(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::{
@@ -386,7 +358,6 @@ mod tests {
     };
 
     use super::*;
-    use crate::source::BoxFuture;
 
     /// Serves version `next` (a single skill of that name) after `delay`.
     struct FakeSource {
@@ -509,13 +480,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn no_refresh_within_interval_or_when_disabled() {
-        for interval in [Duration::from_secs(3600), Duration::ZERO] {
-            let f = fixture(interval, Duration::ZERO, false);
-            f.refresher.maybe_refresh().await;
-            assert_eq!(f.source.calls.load(Ordering::SeqCst), 0);
-            assert_eq!(names(&f.catalog), ["old"]);
-        }
+    async fn no_refresh_within_interval() {
+        let f = fixture(Duration::from_secs(3600), Duration::ZERO, false);
+        f.refresher.maybe_refresh().await;
+        assert_eq!(f.source.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(names(&f.catalog), ["old"]);
     }
 
     #[test]
@@ -526,9 +495,9 @@ mod tests {
             AllowedHosts::Loopback
         ));
         assert!(matches!(AllowedHosts::parse(Some("*")), AllowedHosts::Any));
-        match AllowedHosts::parse(Some("a.example, b.example:443,")) {
-            AllowedHosts::List(v) => assert_eq!(v, ["a.example", "b.example:443"]),
-            other => panic!("unexpected {other:?}"),
-        }
+        let AllowedHosts::List(v) = AllowedHosts::parse(Some("a.example, b.example:443,")) else {
+            panic!("expected a host list");
+        };
+        assert_eq!(v, ["a.example", "b.example:443"]);
     }
 }

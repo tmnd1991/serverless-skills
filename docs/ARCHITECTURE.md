@@ -134,13 +134,14 @@ Lambda runs.
 
 | Module | Responsibility | Boundaries |
 |---|---|---|
-| `src/main.rs` | Reads env vars, picks bundled or S3 mode, loads the catalog once, serves on `0.0.0.0:$PORT`, handles SIGTERM/Ctrl-C. | The only place that reads env vars. No request logic. |
-| `src/lib.rs` | `SkillServer` (rmcp `ServerHandler`), `build_router` (routes, transport config, middleware), `require_bearer`, `Refresher` (request-driven S3 refresh), `AllowedHosts`, `AppConfig`, `GIT_SHA`. | Owns the HTTP and MCP contract. Depends on `filter` and `source`. |
+| `src/main.rs` | Reads env vars, picks bundled or S3 mode, loads the catalog once, serves on `0.0.0.0:$PORT`, handles SIGTERM/Ctrl-C. | The only place that reads env vars, except AWS region and credentials, which `S3Source::new` resolves through `aws_config`. No request logic. |
+| `src/lib.rs` | `SkillServer` (rmcp `ServerHandler`), `build_router` (routes, transport config, middleware), `Refresher` (request-driven S3 refresh), `AllowedHosts`, `AppConfig`, `GIT_SHA`. Re-exports `BearerToken`, `BoxFuture`, `S3Source` and `SkillSource`. | Owns the HTTP and MCP contract. Depends on `auth`, `filter` and `source`, which are private modules. |
+| `src/auth.rs` | `BearerToken` newtype (non-empty, `Debug` prints `[REDACTED]`) and the `require_bearer` middleware (constant-time compare). | Knows nothing about MCP or skills. |
 | `src/filter.rs` | `SkillFilter` parses `?skills=` globs (`!` excludes). `Visible` decides which skills and URIs a request may see. Invalid pattern → `-32602`. | Pure logic, no I/O. Narrows visibility only; it is not access control. |
 | `src/source.rs` | `SkillSource` trait and `S3Source`. Downloads the tarball and unpacks it safely into a staging dir, then swaps it in for the root. | Extension point for new skill sources: implement `SkillSource` (`root`, `fetch(etag)`). Knows nothing about MCP. |
 | `tests/http.rs` | Starts the real router on a random port. Checks open routes, auth, `skills/list`, `resources/read` and the filter. | Uses the public library API only. |
 
-Middleware order on `/mcp`: `require_bearer` runs first, then `refresh` (S3 mode only), then
+Middleware order on `/mcp`: `require_bearer` runs first, then `refresh` (S3 mode with `SKILLS_REFRESH_SECS` > 0), then
 the rmcp `StreamableHttpService`. Unauthenticated requests never trigger S3 calls.
 
 Invariants:
