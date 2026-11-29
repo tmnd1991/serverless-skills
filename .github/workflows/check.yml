@@ -1,0 +1,26 @@
+# Runs every quality gate (scripts/check-full.sh) in the pinned nix toolchain.
+# terraform is not in shell.nix; setup-terraform puts it on the host PATH,
+# which the non-pure nix-shell keeps.
+name: Check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check-full:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v32
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          # Latest 1.x release; terraform/versions.tf requires >= 1.6.
+          terraform_version: "<2.0.0"
+          # The wrapper only exposes step outputs; the script needs the plain binary.
+          terraform_wrapper: false
+      - run: nix-shell --run scripts/check-full.sh

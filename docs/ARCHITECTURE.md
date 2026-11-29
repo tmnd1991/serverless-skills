@@ -180,7 +180,7 @@ flowchart TB
 
 | Environment / Node | Containers Deployed | Notes |
 |---|---|---|
-| Maintainer workstation | Build toolchain, Terraform | `scripts/deploy.sh` runs `build.sh`, then `terraform apply`, then prints `/version`. It never uploads skills. <!-- TODO(owner): no CI/CD pipeline exists in this repo; confirm whether deploys stay manual. --> |
+| Maintainer workstation | Build toolchain, Terraform | `scripts/deploy.sh` runs `build.sh`, then `terraform apply`, then prints `/version`. It never uploads skills. <!-- TODO(owner): no deploy pipeline exists in this repo (CI only runs the checks); confirm whether deploys stay manual. --> |
 | AWS Lambda (one function, default name `skills-server`) | LWA layer, `bootstrap`, bundled `skills/` (bundled mode) | Zip built from `dist/`. `source_code_hash` redeploys on any binary or skill change. |
 | Lambda Function URL | — | `authorization_type = NONE`, plus the two resource-policy statements a public URL needs (`lambda:InvokeFunctionUrl`, `lambda:InvokeFunction` via URL). |
 | S3 (S3 mode) | Skills tarball | Private, versioned. Rollback = restore an older object version. Publish once after the first apply, or cold starts fail. |
@@ -273,7 +273,6 @@ history. Record new or revised decisions as ADRs in `docs/documents/architecture
 | R4 | Risk | S3 mode: cold starts fail until the tarball is published, and whenever S3 is unreachable at cold start. | <!-- TODO(owner) --> | Publish the tarball right after the first apply. |
 | R5 | Debt | The LWA layer version is pinned by hand (`lwa_layer_version`), with no automated update check. | <!-- TODO(owner) --> | Check the LWA README on upgrades. |
 | R6 | Debt | README says to commit `.terraform.lock.hcl`, but `.gitignore` ignores `terraform/.terraform.lock.hcl`. | <!-- TODO(owner) --> | Decide one rule and align README and `.gitignore`. |
-| R7 | Debt | No CI pipeline in the repo (no `.github/workflows/`). Tests, clippy and fmt run only locally. | <!-- TODO(owner) --> | Add a GitHub Actions workflow. |
 | R8 | Risk | The whole skill tree is held in memory on a 256 MB function. A large skill set raises memory use. | <!-- TODO(owner) --> | rmcp skips skills over its per-skill file/byte limits; raise `memory_size` if needed. |
 
 ## 8.1 Limitations

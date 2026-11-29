@@ -42,7 +42,8 @@ Agents run `cargo` and `scripts/check*.sh` as `nix-shell --run '<command>'`, unl
 
 `scripts/check-full.sh` does not build the Lambda artifact. To check it, run `scripts/build.sh`.
 
-<!-- TODO(owner): no CI workflow exists in .github/. Add one that runs scripts/check-full.sh, then update this section. -->
+CI: `.github/workflows/check.yml` runs `nix-shell --run scripts/check-full.sh` on every pull request and on each push to `main`.
+It installs the latest terraform 1.x with `hashicorp/setup-terraform`. Run the gates locally before you push.
 
 ---
 
