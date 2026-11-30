@@ -1,10 +1,16 @@
-//! Lambda entry point: reads the environment, builds the router and serves it.
+//! Entry point on Lambda and Azure Functions: reads the environment, builds
+//! the router and serves it.
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use anyhow::Context;
+use rmcp::handler::server::skill_catalog::SkillCatalog;
 use skills_server::{
-    AllowedHosts, AppConfig, BearerToken, RefreshConfig, Refresher, S3Source, SkillSource,
+    AllowedHosts, AppConfig, Auth, BlobSource, RefreshConfig, Refresher, S3Source, SkillSource,
     build_router, load_catalog,
 };
 use tracing_subscriber::EnvFilter;
@@ -20,42 +26,36 @@ async fn main() -> anyhow::Result<()> {
         .with_current_span(false)
         .init();
 
-    let bearer_token = BearerToken::new(std::env::var("MCP_BEARER_TOKEN").unwrap_or_default())
-        .context("MCP_BEARER_TOKEN must be set to a non-empty value")?;
+    let auth = Auth::parse(
+        env_nonempty("MCP_AUTH").as_deref(),
+        std::env::var("MCP_BEARER_TOKEN").ok(),
+    )?;
+    if let Auth::Platform = auth {
+        tracing::warn!("MCP_AUTH=platform: /mcp trusts the platform in front to authenticate");
+    }
     let allowed_hosts = AllowedHosts::parse(std::env::var("MCP_ALLOWED_HOSTS").ok().as_deref());
 
     // Loaded once, outside the per-request factory: warm invocations reuse it.
-    let (skills, refresher) = match env_nonempty("SKILLS_S3_URI") {
-        Some(uri) => {
-            let fetch_timeout = Duration::from_secs(env_u64("SKILLS_FETCH_TIMEOUT_SECS", 5)?);
-            let refresh_secs = env_u64("SKILLS_REFRESH_SECS", 60)?;
-            let refresh_wait = Duration::from_millis(env_u64("SKILLS_REFRESH_WAIT_MS", 300)?);
-            let source = S3Source::new(&uri, PathBuf::from("/tmp/skills"), fetch_timeout).await?;
-            let etag = source
-                .fetch(None)
-                .await
-                .with_context(|| format!("fetching skills from {uri}"))?;
-            let skills = load_catalog(source.root())?;
-            tracing::info!(skills = skills.skills().len(), %uri, ?etag, "skills catalog loaded");
-            // SKILLS_REFRESH_SECS=0 means cold start only: no refresher.
-            let refresher = match refresh_secs {
-                0 => None,
-                secs => Some(Refresher::new(
-                    skills.clone(),
-                    Arc::new(source),
-                    etag,
-                    RefreshConfig {
-                        interval: Duration::from_secs(secs),
-                        wait: refresh_wait,
-                        task_timeout: fetch_timeout.saturating_mul(2),
-                    },
-                )),
-            };
-            (skills, refresher)
+    let from = skills_from(
+        env_nonempty("SKILLS_DIR"),
+        env_nonempty("SKILLS_S3_URI"),
+        env_nonempty("SKILLS_BLOB_URL"),
+    )?;
+    let fetch_timeout = || env_u64("SKILLS_FETCH_TIMEOUT_SECS", 5).map(Duration::from_secs);
+    let (skills, refresher) = match from {
+        SkillsFrom::S3(uri) => {
+            let timeout = fetch_timeout()?;
+            let source = S3Source::new(&uri, PathBuf::from(REMOTE_ROOT), timeout).await?;
+            let remote = load_remote(Arc::new(source), &uri, timeout).await?;
+            (remote.skills, remote.refresher)
         }
-        None => {
-            let root =
-                PathBuf::from(env_nonempty("SKILLS_DIR").unwrap_or_else(|| "./skills".into()));
+        SkillsFrom::Blob(url) => {
+            let timeout = fetch_timeout()?;
+            let source = BlobSource::new(&url, PathBuf::from(REMOTE_ROOT), timeout)?;
+            let remote = load_remote(Arc::new(source), &url, timeout).await?;
+            (remote.skills, remote.refresher)
+        }
+        SkillsFrom::Dir(root) => {
             let skills = load_catalog(&root)
                 .with_context(|| format!("loading skills from {}", root.display()))?;
             tracing::info!(skills = skills.skills().len(), dir = %root.display(), "skills catalog loaded");
@@ -67,7 +67,7 @@ async fn main() -> anyhow::Result<()> {
     let app = build_router(
         skills,
         AppConfig {
-            bearer_token,
+            auth,
             allowed_hosts,
         },
         refresher,
@@ -80,6 +80,75 @@ async fn main() -> anyhow::Result<()> {
         .with_graceful_shutdown(shutdown_signal())
         .await?;
     Ok(())
+}
+
+/// Where remote sources unpack the skills: Lambda and Azure Functions can
+/// write only under `/tmp`.
+const REMOTE_ROOT: &str = "/tmp/skills";
+
+/// Where the skills come from.
+enum SkillsFrom {
+    /// A local directory (bundled mode).
+    Dir(PathBuf),
+    /// `SKILLS_S3_URI`.
+    S3(String),
+    /// `SKILLS_BLOB_URL`.
+    Blob(String),
+}
+
+/// Pick the skills source from `SKILLS_DIR`, `SKILLS_S3_URI` and
+/// `SKILLS_BLOB_URL`. A remote source replaces `SKILLS_DIR`.
+fn skills_from(
+    dir: Option<String>,
+    s3: Option<String>,
+    blob: Option<String>,
+) -> anyhow::Result<SkillsFrom> {
+    match (s3, blob) {
+        (Some(_), Some(_)) => anyhow::bail!("set at most one of SKILLS_S3_URI and SKILLS_BLOB_URL"),
+        (Some(uri), None) => Ok(SkillsFrom::S3(uri)),
+        (None, Some(url)) => Ok(SkillsFrom::Blob(url)),
+        (None, None) => Ok(SkillsFrom::Dir(
+            dir.map_or_else(|| Path::new("./skills").into(), PathBuf::from),
+        )),
+    }
+}
+
+/// A catalog fetched from a remote source, and the refresher that keeps it
+/// in sync (`None` when `SKILLS_REFRESH_SECS=0`).
+struct RemoteSkills {
+    skills: Arc<SkillCatalog>,
+    refresher: Option<Arc<Refresher>>,
+}
+
+/// Fetch the skills once from `source`, then build its refresher.
+async fn load_remote(
+    source: Arc<dyn SkillSource>,
+    uri: &str,
+    fetch_timeout: Duration,
+) -> anyhow::Result<RemoteSkills> {
+    let refresh_secs = env_u64("SKILLS_REFRESH_SECS", 60)?;
+    let refresh_wait = Duration::from_millis(env_u64("SKILLS_REFRESH_WAIT_MS", 300)?);
+    let etag = source
+        .fetch(None)
+        .await
+        .with_context(|| format!("fetching skills from {uri}"))?;
+    let skills = load_catalog(source.root())?;
+    tracing::info!(skills = skills.skills().len(), %uri, ?etag, "skills catalog loaded");
+    // SKILLS_REFRESH_SECS=0 means cold start only: no refresher.
+    let refresher = match refresh_secs {
+        0 => None,
+        secs => Some(Refresher::new(
+            skills.clone(),
+            source,
+            etag,
+            RefreshConfig {
+                interval: Duration::from_secs(secs),
+                wait: refresh_wait,
+                task_timeout: fetch_timeout.saturating_mul(2),
+            },
+        )),
+    };
+    Ok(RemoteSkills { skills, refresher })
 }
 
 fn env_nonempty(name: &str) -> Option<String> {
@@ -108,4 +177,43 @@ async fn shutdown_signal() {
     #[cfg(not(unix))]
     let _ = ctrl_c.await;
     tracing::info!("shutting down");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn some(v: &str) -> Option<String> {
+        Some(v.into())
+    }
+
+    #[test]
+    fn at_most_one_remote_source() {
+        let err = skills_from(None, some("s3://b/k"), some("https://a/c/b"))
+            .err()
+            .expect("both remote sources must be refused");
+        let msg = err.to_string();
+        assert!(msg.contains("SKILLS_S3_URI"), "{msg}");
+        assert!(msg.contains("SKILLS_BLOB_URL"), "{msg}");
+    }
+
+    #[test]
+    fn selects_the_configured_source() {
+        assert!(matches!(
+            skills_from(some("/x"), some("s3://b/k"), None),
+            Ok(SkillsFrom::S3(uri)) if uri == "s3://b/k"
+        ));
+        assert!(matches!(
+            skills_from(some("/x"), None, some("https://a/c/b")),
+            Ok(SkillsFrom::Blob(url)) if url == "https://a/c/b"
+        ));
+        assert!(matches!(
+            skills_from(some("/x"), None, None),
+            Ok(SkillsFrom::Dir(dir)) if dir == Path::new("/x")
+        ));
+        assert!(matches!(
+            skills_from(None, None, None),
+            Ok(SkillsFrom::Dir(dir)) if dir == Path::new("./skills")
+        ));
+    }
 }

@@ -37,9 +37,9 @@ use rmcp::{
 };
 use tokio::{sync::watch, time::Instant};
 
-pub use crate::auth::BearerToken;
+pub use crate::auth::{Auth, BearerToken};
 use crate::filter::{SkillFilter, Visible};
-pub use crate::source::{BoxFuture, S3Source, SkillSource};
+pub use crate::source::{BlobSource, BoxFuture, S3Source, SkillSource};
 
 /// Git commit the binary was built from (`GIT_SHA` at compile time, set by
 /// `scripts/build.sh`), or `"unknown"`.
@@ -187,8 +187,8 @@ impl AllowedHosts {
 /// Runtime configuration for [`build_router`].
 #[derive(Debug, Clone)]
 pub struct AppConfig {
-    /// Bearer token required on `/mcp`.
-    pub bearer_token: BearerToken,
+    /// Who authenticates `/mcp` requests.
+    pub auth: Auth,
     /// `Host` header values the MCP transport accepts.
     pub allowed_hosts: AllowedHosts,
 }
@@ -300,7 +300,8 @@ impl Refresher {
     }
 }
 
-/// Build the axum app: `/healthz` and `/version` (open), `/mcp` (bearer-protected).
+/// Build the axum app: `/healthz` and `/version` (open), `/mcp` (bearer-protected,
+/// unless [`Auth::Platform`] leaves authentication to the platform in front).
 ///
 /// With a `refresher`, `/mcp` requests that pass auth may refresh the skills.
 pub fn build_router(
@@ -333,10 +334,12 @@ pub fn build_router(
         // Added before auth, so it runs after it (the last layer is outermost).
         protected = protected.layer(middleware::from_fn_with_state(refresher, refresh));
     }
-    let protected = protected.layer(middleware::from_fn_with_state(
-        config.bearer_token,
-        auth::require_bearer,
-    ));
+    let protected = match config.auth {
+        Auth::Bearer(token) => {
+            protected.layer(middleware::from_fn_with_state(token, auth::require_bearer))
+        }
+        Auth::Platform => protected,
+    };
 
     Ok(Router::new()
         .route("/healthz", get(|| async { "ok" }))

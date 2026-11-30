@@ -4,21 +4,33 @@
 use std::path::Path;
 
 use serde_json::{Value, json};
-use skills_server::{AllowedHosts, AppConfig, BearerToken, build_router, load_catalog};
+use skills_server::{AllowedHosts, AppConfig, Auth, BearerToken, build_router, load_catalog};
 
 const TOKEN: &str = "test-token-123";
 const PROTOCOL: &str = "2026-07-28";
 
+fn bundled_skills() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("skills")
+}
+
+fn bearer() -> Auth {
+    Auth::Bearer(BearerToken::new(TOKEN.into()).unwrap())
+}
+
 async fn spawn_server() -> String {
-    spawn_server_at(&Path::new(env!("CARGO_MANIFEST_DIR")).join("skills")).await
+    spawn_server_with(&bundled_skills(), bearer()).await
 }
 
 async fn spawn_server_at(dir: &Path) -> String {
+    spawn_server_with(dir, bearer()).await
+}
+
+async fn spawn_server_with(dir: &Path, auth: Auth) -> String {
     let skills = load_catalog(dir).unwrap();
     let app = build_router(
         skills,
         AppConfig {
-            bearer_token: BearerToken::new(TOKEN.into()).unwrap(),
+            auth,
             allowed_hosts: AllowedHosts::Loopback,
         },
         None,
@@ -100,6 +112,28 @@ async fn mcp_rejects_missing_or_wrong_token() {
         .await
         .unwrap();
     assert_eq!(wrong_scheme.status(), 401);
+}
+
+#[tokio::test]
+async fn platform_mode_serves_mcp_without_an_app_token() {
+    let base = spawn_server_with(&bundled_skills(), Auth::Platform).await;
+    let client = reqwest::Client::new();
+
+    // The platform in front owns the Authorization header (an Entra JWT).
+    for bearer in [None, Some("eyJ0eXAiOiJKV1QifQ.platform.jwt")] {
+        let mut req = mcp_request(&client, &base, "skills/list", None, json!({}));
+        if let Some(bearer) = bearer {
+            req = req.bearer_auth(bearer);
+        }
+        let resp = req.send().await.unwrap();
+        assert_eq!(resp.status(), 200, "bearer {bearer:?}");
+        let body: Value = resp.json().await.unwrap();
+        let skills = body["result"]["skills"].as_array().expect("skills array");
+        assert!(
+            skills.iter().any(|s| s["frontmatter"]["name"] == "hello"),
+            "hello skill listed: {body}"
+        );
+    }
 }
 
 #[tokio::test]
