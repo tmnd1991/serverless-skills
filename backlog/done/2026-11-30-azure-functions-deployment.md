@@ -229,36 +229,63 @@ configured scope, `skills/list` returns `200`. In Blob mode, an uploaded tarball
 
 ## Tasks
 
-- [ ] T1 — Add `Auth` to `src/auth.rs` (`Bearer(BearerToken)` | `Platform`) with
+- [x] T1 — Add `Auth` to `src/auth.rs` (`Bearer(BearerToken)` | `Platform`) with
   `Auth::parse(mode: Option<&str>, token: Option<String>) -> anyhow::Result<Auth>`. Replace
   `AppConfig.bearer_token` with `AppConfig.auth`. `build_router` adds `require_bearer` only for
   `Bearer`. `main.rs` reads `MCP_AUTH` and logs a warning in platform mode. Satisfies AC-1 to AC-5.
-- [ ] T2 — Add `BlobSource` to `src/source.rs` and re-export it from `lib.rs`.
+- [x] T2 — Add `BlobSource` to `src/source.rs` and re-export it from `lib.rs`.
   `BlobSource::new(url, root, timeout)` parses the URL and builds a `BlobClient` with
   `ManagedIdentityCredential`. `fetch(etag)` does a conditional download (`if_none_match`):
   a `304` returns `Ok(None)`, otherwise it calls `install`. Add the dependencies. Satisfies AC-6.
-- [ ] T3 — `main.rs`: a pure source-selection function (bundled, S3 or Blob) with a unit test.
+- [x] T3 — `main.rs`: a pure source-selection function (bundled, S3 or Blob) with a unit test.
   Blob mode builds the same `Refresher` as S3. Depends on T2. Satisfies AC-7.
-- [ ] T4 — `git mv terraform/*.tf terraform/terraform.tfvars.example terraform/aws/`. Change the
+- [x] T4 — `git mv terraform/*.tf terraform/terraform.tfvars.example terraform/aws/`. Change the
   `dist_dir` default to `../../dist/aws`. Update `.gitignore`. `check-full.sh` runs fmt once and
   init/validate per module. Satisfies AC-8 (AWS part).
-- [ ] T5 — Add `azure/host.json`. Add the x86_64 target to `rust-toolchain.toml`. Change
+- [x] T5 — Add `azure/host.json`. Add the x86_64 target to `rust-toolchain.toml`. Change
   `build.sh` to `aws|azure [--no-skills]` and `deploy.sh` to `aws|azure [--no-skills]
   [terraform args]`. `deploy.sh azure` runs apply, then `az functionapp deployment source
   config-zip` with the Terraform-built zip, then curls `/version`. Depends on T4. Satisfies AC-9,
   AC-10, AC-11.
-- [ ] T6 — Add `terraform/azure/` (`versions.tf`, `variables.tf`, `main.tf`, `outputs.tf`,
+- [x] T6 — Add `terraform/azure/` (`versions.tf`, `variables.tf`, `main.tf`, `outputs.tf`,
   `terraform.tfvars.example`) with the resources listed in assumptions 5 to 8. `skills_source` is
   `bundled` or `blob`. Blob mode adds a `skills` container, blob versioning and `Storage Blob Data
   Reader` on that container for the app identity. Outputs: `function_url`, `mcp_endpoint`,
   `resource_group`, `function_app_name`, `package_zip`, `skills_blob_url`. Depends on T5.
   Satisfies AC-8 (Azure part), and AC-12 once deployed.
-- [ ] T7 — Docs: README (AWS and Azure sections, state migration, `MCP_AUTH` and
+- [x] T7 — Docs: README (AWS and Azure sections, state migration, `MCP_AUTH` and
   `SKILLS_BLOB_URL` rows, Blob publish command, Entra client setup, Azure test checklist),
   `docs/ARCHITECTURE.md` (overview, context, containers, deployment, stack, security, decisions,
   risks), `CODING_GUIDELINES.md` (stack), the 3 ADRs. Depends on T1 to T6.
-- [ ] T8 — Gates: `nix-shell --run scripts/check-full.sh`, `scripts/build.sh aws` and
+- [x] T8 — Gates: `nix-shell --run scripts/check-full.sh`, `scripts/build.sh aws` and
   `scripts/build.sh azure`, `git diff --stat` reviewed. Depends on T1 to T7.
+
+## Implementation status (2026-11-30)
+
+| AC | Status | Evidence |
+|---|---|---|
+| AC-1 | Passed | Existing `tests/http.rs` auth tests, now built with `Auth::Bearer` |
+| AC-2 | Passed | `auth::tests::bearer_mode_requires_a_token` |
+| AC-3 | Passed | `tests/http.rs::platform_mode_serves_mcp_without_an_app_token` |
+| AC-4 | Passed | `auth::tests::platform_mode_rejects_a_configured_token` |
+| AC-5 | Passed | `auth::tests::unknown_auth_mode_is_rejected` |
+| AC-6 | Passed | `source::tests::blob_location_splits_a_blob_url`, `blob_location_rejects_other_urls` |
+| AC-7 | Passed | `main.rs` `tests::at_most_one_remote_source`, `selects_the_configured_source` |
+| AC-8 | Passed | `scripts/check-full.sh` (Terraform from a local provider mirror, see `docs/facts/cloud-sessions/`) |
+| AC-9 | Passed | `scripts/build.sh aws` produced an aarch64 ELF; `scripts/build.sh azure` an x86-64 ELF, `host.json` and `skills/`; usage errors exit 2 |
+| AC-10 | Passed | `scripts/deploy.sh` with no, unknown or misplaced cloud argument exits 2 before building |
+| AC-11 | Passed | `tests/azure_host.rs` |
+| AC-12 | Not run | No Azure credentials in the session; `cdn.functions.azure.com` (Core Tools) is blocked, so the Functions host could not run locally |
+
+Additional checks, not committed: `terraform test` with a mocked `azurerm` provider applied the
+Azure module in bundled and Blob mode and rejected an empty `entra_allowed_client_ids`. The zip
+from `archive_file` keeps mode `0755`. The x86-64 binary needs glibc 2.30 or later. Locally, the
+Azure binary in platform mode answered `/mcp` without a token and printed the expected startup
+errors.
+
+Deviation: none from the tasks. Additions: `BlobLocation` also refuses a query string (a SAS
+token would reach the logs), and the lockfile bumps yanked `sha2` 0.11.2 to 0.11.3, which failed
+`cargo deny` on `main` too.
 
 ## Out of scope
 

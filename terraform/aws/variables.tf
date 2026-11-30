@@ -28,7 +28,7 @@ variable "dist_dir" {
 variable "skills_source" {
   description = <<-EOT
     Where the server loads skills from:
-    "bundled" — dist/skills inside the Lambda zip (redeploy to change them);
+    "bundled" — dist/aws/skills inside the Lambda zip (redeploy to change them);
     "s3"      — a skills.tar.gz in an S3 bucket created here, fetched on cold
                 start and re-checked every skills_refresh_secs.
   EOT

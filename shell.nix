@@ -1,6 +1,6 @@
 # Development and build environment for every script (no flakes). Enter it
 # with `nix-shell`, or automatically through direnv (`.envrc`). rustup reads
-# rust-toolchain.toml and installs the aarch64-unknown-linux-gnu target.
+# rust-toolchain.toml and installs the aarch64 and x86_64 Linux targets.
 let
   pkgs = import (fetchTarball {
     url = "https://github.com/NixOS/nixpkgs/archive/6dadaf4375be35033e1c84395adbd53ff5fded96.tar.gz";

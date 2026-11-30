@@ -19,7 +19,7 @@ jobs:
       - uses: cachix/install-nix-action@v32
       - uses: hashicorp/setup-terraform@v4
         with:
-          # Latest 1.x release; terraform/versions.tf requires >= 1.6.
+          # Latest 1.x release; terraform/*/versions.tf require >= 1.6.
           terraform_version: "<2.0.0"
           # The wrapper only exposes step outputs; the script needs the plain binary.
           terraform_wrapper: false

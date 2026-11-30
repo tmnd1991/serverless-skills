@@ -1,8 +1,9 @@
 //! MCP server that exposes a folder of Agent Skills (SEP-2640) over
-//! Streamable HTTP, protected by a static bearer token.
+//! Streamable HTTP, protected by a static bearer token or by the platform in
+//! front of it (Azure App Service Authentication).
 //!
 //! The crate is split into a library (this file) and a thin binary so that
-//! integration tests can build the exact same router the Lambda runs.
+//! integration tests can build the exact same router Lambda and Azure Functions run.
 
 mod auth;
 mod filter;

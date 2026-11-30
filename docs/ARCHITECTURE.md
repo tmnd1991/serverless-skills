@@ -379,10 +379,10 @@ flowchart TB
 # 7. Key Decisions (ADRs)
 
 No ADR files exist yet. D1 to D9 are evident from the code, README and commit history. D10 to
-D14 and the revised D2, D4, D8 and D9 come from the Azure Functions deployment plan in
-`backlog/`. Record new or revised decisions as ADRs in `docs/documents/architecture/adr/` with the
+D14 and the revised D2, D4, D8 and D9 come from the Azure Functions deployment plan
+[`backlog/done/2026-11-30-azure-functions-deployment.md`](../backlog/done/2026-11-30-azure-functions-deployment.md). Record new or revised decisions as ADRs in `docs/documents/architecture/adr/` with the
 `lab-architecture-decision-records` skill.
-<!-- TODO(owner): approve the ADR drafts ADR-0001 to ADR-0003 in the Azure plan in `backlog/`, then record D10 to D14 and the revised D2 and D4 as ADRs. -->
+<!-- TODO(owner): approve the ADR drafts ADR-0001 to ADR-0003 in that plan's "ADR drafts" section, then record D10 to D14 and the revised D2 and D4 as ADRs. -->
 
 | ID | Decision | Status | Rationale |
 |---|---|---|---|
@@ -399,7 +399,7 @@ D14 and the revised D2, D4, D8 and D9 come from the Azure Functions deployment p
 | D11 | `MCP_AUTH=platform` on Azure: Microsoft Entra ID built-in authentication in front, and the app trusts it | Accepted | Gives per-user identity, which a bearer token or a function key does not. The platform owns the `Authorization` header. Terraform always sets platform mode with `require_authentication = true`. The default stays `bearer`. |
 | D12 | Azure Blob Storage skill source (`BlobSource`), read with the function's system-assigned managed identity | Accepted | Changes skills without a redeploy, like S3 mode (D5). Reuses `install` and `Refresher` (D6) unchanged. The managed identity needs no storage keys or SAS tokens. |
 | D13 | Terraform root modules `terraform/aws/` and `terraform/azure/`; the cloud is the first script argument (`build.sh aws\|azure`, `deploy.sh aws\|azure`) | Accepted | Symmetric layout, chosen over keeping `terraform/` for AWS. Breaking: AWS state moves to `terraform/aws/` (README § Migrate to the split Terraform layout). `deploy.sh azure` uploads with `az functionapp deployment source config-zip`, because Terraform `zip_deploy_file` needs basic-auth publishing credentials. |
-| D14 | One binary with both the S3 and the Blob SDK, no Cargo features | Accepted | No `cfg` branches and no larger test matrix. The cost is a larger Lambda zip and cold start (R14). |
+| D14 | One binary with both the S3 and the Blob SDK, no Cargo features | Accepted | No `cfg` branches and no larger test matrix. The possible cost is a larger Lambda zip and cold start (R14). |
 
 # 8. Risks and Technical Debt
 
@@ -415,9 +415,9 @@ D14 and the revised D2, D4, D8 and D9 come from the Azure Functions deployment p
 | R9 | Risk | An MCP client cannot sign in with Entra ID. There is no Dynamic Client Registration, so each client needs a pre-configured client ID. Support differs per client (Claude Code, VS Code, MCP Inspector). | <!-- TODO(owner) --> | README documents the client ID setup and pre-authorization. The system test uses MCP Inspector. <!-- TODO(owner): confirm whether Claude Code supports a pre-configured OAuth client ID for Entra ID. --> |
 | R10 | Risk | Self-hosted MCP servers on Azure Functions are public preview. The docs name Python, TypeScript, C# and Java SDKs only, so Rust runs as a generic custom handler. | <!-- TODO(owner) --> | The handler is plain HTTP with nothing SDK-specific. README § Test the Azure deployment proves it. |
 | R11 | Risk | Platform mode with the platform auth misconfigured or turned off leaves `/mcp` open. | <!-- TODO(owner) --> | Terraform always sets `MCP_AUTH=platform` together with `require_authentication = true`, with no toggle. The AWS module never sets platform mode. Startup logs a warning. |
-| R12 | Risk | First-deploy details on Azure are not verified: the exec bit in the zip, `SKILLS_DIR=/home/site/wwwroot/skills`, `/tmp` writable, the platform keeping `PORT=8080`, glibc compatibility of the x86-64 binary, `excluded_paths` with `Return401`, and stdout reaching Application Insights. No Azure deploy has run yet. | <!-- TODO(owner) --> | `archive_file` with `output_file_mode = "0755"`. The checklist in README § Test the Azure deployment covers each item. |
+| R12 | Risk | First-deploy details on Azure are not verified: the exec bit in the zip, `SKILLS_DIR=/home/site/wwwroot/skills`, `/tmp` writable, the platform keeping `PORT=8080`, glibc compatibility of the x86-64 binary (it needs glibc 2.30 or later), `excluded_paths` with `Return401`, and stdout reaching Application Insights. No Azure deploy has run yet. | <!-- TODO(owner) --> | `archive_file` with `output_file_mode = "0755"`. The checklist in README § Test the Azure deployment covers each item. |
 | R13 | Risk | Terraform creates Azure role assignments, so the deployer needs Owner or User Access Administrator rights. | <!-- TODO(owner) --> | README § Deploy to Azure lists it under prerequisites. |
-| R14 | Risk | The Lambda zip and its cold start grow with the Azure SDK (D14). | <!-- TODO(owner) --> | Accepted with the one-binary decision. Compare the `dist/aws/bootstrap` size before and after. |
+| R14 | Risk | The Lambda zip and its cold start grow with the Azure SDK (D14). | <!-- TODO(owner) --> | Accepted with the one-binary decision. Measured on 2026-11-30 with `scripts/build.sh`: `dist/aws/bootstrap` was 13,213,120 bytes before the Azure SDK and 12,984,112 bytes after, so no growth yet. Re-check on dependency updates. |
 | R15 | Risk | Existing AWS deployments lose track of their resources if their local state is not moved to `terraform/aws/`. | <!-- TODO(owner) --> | README § Migrate to the split Terraform layout. `.gitignore` keeps the old `terraform/*.tfstate` patterns, so unmigrated state stays out of git. |
 
 ## 8.1 Limitations

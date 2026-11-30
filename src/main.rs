@@ -17,7 +17,7 @@ use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    // JSON logs on stdout → CloudWatch.
+    // JSON logs on stdout → CloudWatch (Lambda) or Application Insights (Azure).
     tracing_subscriber::fmt()
         .json()
         .with_env_filter(
