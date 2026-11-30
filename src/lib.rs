@@ -1,11 +1,13 @@
 //! MCP server that exposes a folder of Agent Skills (SEP-2640) over
-//! Streamable HTTP, protected by a static bearer token.
+//! Streamable HTTP, protected by a static bearer token, Entra ID, or both.
 //!
 //! The crate is split into a library (this file) and a thin binary so that
 //! integration tests can build the exact same router the Lambda runs.
 
 mod auth;
+mod entra;
 mod filter;
+mod oauth;
 mod source;
 
 use std::{
@@ -28,7 +30,7 @@ use rmcp::{
         GetSkillRequestParams, GetSkillResult, Implementation, ListResourcesResult,
         ListSkillsResult, PaginatedRequestParams, ReadResourceDirectoryRequestParams,
         ReadResourceDirectoryResult, ReadResourceRequestParams, ReadResourceResponse, Resource,
-        ServerCapabilities, ServerConfig,
+        ServerCapabilities, ServerConfig, Skill,
     },
     service::RequestContext,
     transport::streamable_http_server::{
@@ -37,7 +39,9 @@ use rmcp::{
 };
 use tokio::{sync::watch, time::Instant};
 
-pub use crate::auth::BearerToken;
+use crate::auth::Caller;
+pub use crate::auth::{Auth, BearerToken};
+pub use crate::entra::EntraConfig;
 use crate::filter::{SkillFilter, Visible};
 pub use crate::source::{BoxFuture, S3Source, SkillSource};
 
@@ -87,12 +91,14 @@ impl ServerHandler for SkillServer {
         req: GetSkillRequestParams,
         ctx: RequestContext<RoleServer>,
     ) -> Result<GetSkillResult, ErrorData> {
-        self.visible(&ctx)?
+        let skill = self
+            .visible(&ctx)?
             .skills
             .into_iter()
             .find(|s| s.uri == req.uri)
-            .map(GetSkillResult::new)
-            .ok_or_else(|| ErrorData::invalid_params(format!("unknown skill {}", req.uri), None))
+            .ok_or_else(|| ErrorData::invalid_params(format!("unknown skill {}", req.uri), None))?;
+        log_use(&ctx, "skills/get", &skill);
+        Ok(GetSkillResult::new(skill))
     }
 
     async fn read_resource_directory(
@@ -133,12 +139,17 @@ impl ServerHandler for SkillServer {
         req: ReadResourceRequestParams,
         ctx: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
-        self.visible(&ctx)?
+        let visible = self.visible(&ctx)?;
+        let content = visible
             .allows_uri(&req.uri)
             .then(|| self.skills.read_resource(&req.uri))
             .flatten()
-            .map(Into::into)
-            .ok_or_else(|| ErrorData::resource_not_found(req.uri, None))
+            .ok_or_else(|| ErrorData::resource_not_found(req.uri.clone(), None))?;
+        // Reading a skill's SKILL.md is a use; reading its other files is not.
+        if let Some(skill) = visible.skills.iter().find(|s| s.uri == req.uri) {
+            log_use(&ctx, "resources/read", skill);
+        }
+        Ok(content.into())
     }
 }
 
@@ -151,6 +162,28 @@ impl SkillServer {
         };
         Ok(Visible::new(self.skills.skills(), filter.as_ref()))
     }
+}
+
+/// Log that the caller fetched `skill`, for usage stats.
+fn log_use(ctx: &RequestContext<RoleServer>, method: &str, skill: &Skill) {
+    let caller = ctx
+        .extensions
+        .get::<axum::http::request::Parts>()
+        .and_then(|parts| parts.extensions.get::<Caller>());
+    let (auth, user) = match caller {
+        Some(Caller::Static) => ("static", None),
+        Some(Caller::Entra(user)) => ("entra", Some(user)),
+        None => ("unknown", None),
+    };
+    tracing::info!(
+        method,
+        skill = %skill.frontmatter.name,
+        uri = %skill.uri,
+        auth,
+        oid = user.and_then(|u| u.oid.as_deref()),
+        user = user.and_then(|u| u.username.as_deref()),
+        "skill used"
+    );
 }
 
 /// Which `Host` header values the MCP transport accepts.
@@ -187,8 +220,8 @@ impl AllowedHosts {
 /// Runtime configuration for [`build_router`].
 #[derive(Debug, Clone)]
 pub struct AppConfig {
-    /// Bearer token required on `/mcp`.
-    pub bearer_token: BearerToken,
+    /// How clients authenticate to `/mcp`.
+    pub auth: Auth,
     /// `Host` header values the MCP transport accepts.
     pub allowed_hosts: AllowedHosts,
 }
@@ -300,7 +333,8 @@ impl Refresher {
     }
 }
 
-/// Build the axum app: `/healthz` and `/version` (open), `/mcp` (bearer-protected).
+/// Build the axum app: `/healthz` and `/version` (open), `/mcp` (authenticated),
+/// and with Entra the OAuth discovery and pass-through routes (open).
 ///
 /// With a `refresher`, `/mcp` requests that pass auth may refresh the skills.
 pub fn build_router(
@@ -331,17 +365,17 @@ pub fn build_router(
     let mut protected = Router::new().route_service("/mcp", mcp);
     if let Some(refresher) = refresher {
         // Added before auth, so it runs after it (the last layer is outermost).
-        protected = protected.layer(middleware::from_fn_with_state(refresher, refresh));
+        protected = protected.route_layer(middleware::from_fn_with_state(refresher, refresh));
     }
-    let protected = protected.layer(middleware::from_fn_with_state(
-        config.bearer_token,
-        auth::require_bearer,
-    ));
+    let gate = Arc::new(auth::Gate::new(config.auth)?);
+    let oauth = gate.entra().cloned().map(oauth::routes);
+    let protected = protected.route_layer(middleware::from_fn_with_state(gate, auth::require_auth));
 
-    Ok(Router::new()
+    let router = Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route("/version", get(|| async { GIT_SHA }))
-        .merge(protected))
+        .merge(protected);
+    Ok(router.merge(oauth.unwrap_or_default()))
 }
 
 async fn refresh(State(refresher): State<Arc<Refresher>>, req: Request, next: Next) -> Response {

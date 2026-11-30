@@ -22,8 +22,8 @@ The skills-server is an MCP server that serves a folder of Agent Skills (SEP-264
 Streamable HTTP. Each `skills/<name>/SKILL.md` folder is one skill. Every file in the folder is
 a `skill://<name>/<path>` resource.
 
-The server runs on AWS Lambda. A Function URL exposes it, and a static bearer token protects
-it. The skills come from one of two sources:
+The server runs on AWS Lambda. A Function URL exposes it. A static bearer token, an Entra ID
+access token with a required app role, or both protect it. The skills come from one of two sources:
 
 - **Bundled** (default): the skills are in the Lambda zip. A change needs a redeploy.
 - **S3**: the function downloads a `skills.tar.gz` from S3. Warm functions refresh it without
@@ -36,7 +36,7 @@ it. The skills come from one of two sources:
 | Performance | There is no latency target, but since we run on lambda, the smallest latency possible make us save money |
 | Availability | 99% |
 | Scalability | Stateless, unbounded |
-| Security | Bearer token on `/mcp`, compared in constant time. HTTPS through the Function URL. Least-privilege IAM role. <!-- TODO(owner): confirm whether more is required (e.g. per-client identity). --> |
+| Security | `/mcp` accepts a static bearer token (constant-time compare), an Entra ID access token that carries the required app role, or both. Entra gives per-user identity. HTTPS through the Function URL. Least-privilege IAM role. |
 | Freshness (S3 mode) | The first authenticated `/mcp` request at least `SKILLS_REFRESH_SECS` (default 60 s) after the last check starts a refresh. That request sees the new skills if the refresh ends within `SKILLS_REFRESH_WAIT_MS`; later requests see them otherwise. |
 
 ## 1.3 Constraints
@@ -63,8 +63,13 @@ flowchart LR
     s3[("Amazon S3<br/>skills bucket<br/>(S3 mode only)")]
     cw["Amazon CloudWatch Logs"]
     ci["Skills repo CI<br/>(optional publisher)"]
+    entra["Microsoft Entra ID<br/>(optional)"]
+    user["User<br/>(holds the app role)"]
 
-    client -- "MCP over HTTPS + Bearer token" --> server
+    client -- "MCP over HTTPS + Bearer token<br/>(static or Entra)" --> server
+    client -- "OAuth discovery, authorize, token" --> server
+    user -- "logs in (browser)" --> entra
+    server -- "JWKS, token forwarding" --> entra
     maint -- "terraform apply, curl /version" --> server
     maint -- "upload skills.tar.gz" --> s3
     ci -- "upload skills.tar.gz" --> s3
@@ -76,7 +81,9 @@ flowchart LR
 
 | Name | Type | Description |
 |---|---|---|
-| MCP client | System | Any client that speaks MCP Streamable HTTP at protocol `2026-07-28`, for example Claude Code (README § Use it from a project). It sends the bearer token and can narrow the skills with `?skills=`. |
+| MCP client | System | Any client that speaks MCP Streamable HTTP at protocol `2026-07-28`, for example Claude Code (README § Use it from a project). It sends a static or an Entra bearer token and can narrow the skills with `?skills=`. With Entra, it discovers the login from the server metadata and runs the OAuth authorization code flow (PKCE `S256`) through the server pass-through. |
+| User | Person | With Entra: logs in to Entra in the browser that the MCP client opens. Needs the app role `ENTRA_REQUIRED_ROLE`. |
+| Microsoft Entra ID | System | Optional. Issues the v2 access tokens and publishes the signing keys (JWKS). The app registrations are created outside Terraform (README § Entra ID). |
 | Maintainer | Person | Builds the artifact, runs Terraform, rotates the token and publishes skills. |
 | Skills repo CI | System | Optional. A pipeline in a separate skills repo that uploads the tarball to S3 (README example uses GitHub Actions). |
 | Amazon S3 | System | Holds the versioned skills tarball in S3 mode. |
@@ -98,8 +105,10 @@ flowchart LR
         s3[("S3 bucket<br/>skills.tar.gz, versioned")]
         logs["CloudWatch log group"]
     end
+    entra["Microsoft Entra ID<br/>(optional)"]
 
     client -- "HTTPS" --> url
+    app -- "GET JWKS (lazy)<br/>POST token (pass-through)" --> entra
     url --> lwa
     lwa -- "HTTP :8080<br/>readiness: GET /healthz" --> app
     app -- "load at cold start" --> task
@@ -114,7 +123,7 @@ flowchart LR
 |---|---|---|
 | Function URL | AWS Lambda Function URL (`NONE`, `BUFFERED`) | Public HTTPS endpoint. No AWS auth; the app checks the token. |
 | LWA extension | AWS Lambda Web Adapter, arm64 layer (version set in `lwa_layer_version`) | Turns Lambda invocations into HTTP requests to the app on port 8080. Waits for `/healthz` before it sends traffic. |
-| bootstrap | Rust, axum 0.8, rmcp 3.12 | The MCP server. Routes: `GET /healthz` (open), `GET /version` (open, build git SHA), `POST /mcp` (bearer token). Holds the skills catalog in memory. |
+| bootstrap | Rust, axum 0.8, rmcp 3.12 | The MCP server. Routes: `GET /healthz` (open), `GET /version` (open, build git SHA), `POST /mcp` (static or Entra bearer token). Only with Entra configured, open: `GET /.well-known/oauth-protected-resource`, `GET /.well-known/oauth-protected-resource/mcp`, `GET /.well-known/oauth-authorization-server`, `GET /oauth/authorize` (`302` to Entra without `resource`), `POST /oauth/token` (forwarded to Entra without `resource`). Unknown paths answer `404`. Holds the skills catalog in memory. |
 | Skills bucket | Amazon S3, versioning on, public access blocked | Stores `skills.tar.gz` in S3 mode. Created only when `skills_source = "s3"`. |
 | Log group | CloudWatch Logs | `/aws/lambda/<function_name>`, 14-day retention. |
 
@@ -126,6 +135,8 @@ flowchart LR
 | Function URL | LWA → bootstrap | Lambda invoke, then HTTP on `localhost:8080` | Request forwarding |
 | bootstrap | S3 | HTTPS, `GetObject` with `If-None-Match` | Cold-start download; conditional refresh (unchanged tarball costs one `304`) |
 | bootstrap | CloudWatch Logs | stdout | JSON logs (`tracing`) |
+| bootstrap | Entra ID JWKS URL | HTTPS `GET`, 5 s timeout | Signing keys. Fetched on the first Entra token, cached per instance. An unknown `kid` causes one refetch, at most once every 5 minutes. |
+| bootstrap | Entra ID token endpoint | HTTPS `POST` form, 5 s timeout | `/oauth/token` pass-through. Relays Entra's status, `Content-Type` and body; `502` if Entra is unreachable. |
 
 ## 3.3 Level 3 — Code Structure
 
@@ -134,15 +145,36 @@ Lambda runs.
 
 | Module | Responsibility | Boundaries |
 |---|---|---|
-| `src/main.rs` | Reads env vars, picks bundled or S3 mode, loads the catalog once, serves on `0.0.0.0:$PORT`, handles SIGTERM/Ctrl-C. | The only place that reads env vars, except AWS region and credentials, which `S3Source::new` resolves through `aws_config`. No request logic. |
-| `src/lib.rs` | `SkillServer` (rmcp `ServerHandler`), `build_router` (routes, transport config, middleware), `Refresher` (request-driven S3 refresh), `AllowedHosts`, `AppConfig`, `GIT_SHA`. Re-exports `BearerToken`, `BoxFuture`, `S3Source` and `SkillSource`. | Owns the HTTP and MCP contract. Depends on `auth`, `filter` and `source`, which are private modules. |
-| `src/auth.rs` | `BearerToken` newtype (non-empty, `Debug` prints `[REDACTED]`) and the `require_bearer` middleware (constant-time compare). | Knows nothing about MCP or skills. |
+| `src/main.rs` | Reads env vars, builds `Auth` (fails on no mechanism or a partial `ENTRA_*` set), derives the Entra URLs from `ENTRA_TENANT_ID`, picks bundled or S3 mode, loads the catalog once, serves on `0.0.0.0:$PORT`, handles SIGTERM/Ctrl-C. | The only place that reads env vars, except AWS region and credentials, which `S3Source::new` resolves through `aws_config`. No request logic. |
+| `src/lib.rs` | `SkillServer` (rmcp `ServerHandler`), `build_router` (routes, transport config, middleware), `Refresher` (request-driven S3 refresh), `AllowedHosts`, `AppConfig` (`auth: Auth`, `allowed_hosts`), `GIT_SHA`. Re-exports `Auth`, `BearerToken`, `BoxFuture`, `EntraConfig`, `S3Source` and `SkillSource`. | Owns the HTTP and MCP contract. Depends on `auth`, `entra`, `filter`, `oauth` and `source`, which are private modules. |
+| `src/auth.rs` | `BearerToken` newtype (non-empty, `Debug` prints `[REDACTED]`), the `Auth` enum (`Static`, `Entra`, `Both`) and the `require_auth` middleware: static token first (constant-time compare), then Entra. Maps outcomes to `401`, `403` and `503`. | Knows nothing about MCP or skills. |
+| `src/entra.rs` | `EntraConfig` (`issuer`, `jwks_url`, `authorize_url`, `token_url`, `client_id`, `required_role`, `scope`) and token validation: RS256 only, exact `iss` and `aud`, `exp`/`nbf` with 60 s leeway, required role in `roles`. JWKS cache with lazy fetch and rate-limited refetch. | Takes URLs, not a tenant ID (`main.rs` derives them). Knows nothing about MCP. |
+| `src/oauth.rs` | Open routes, mounted only with Entra: Protected Resource Metadata (RFC 9728), authorization-server metadata, `/oauth/authorize` redirect and `/oauth/token` forwarding, both without `resource`. Builds `<base>` from `X-Forwarded-Proto` (default `http`) and `Host`. | Stateless: stores nothing, logs only the token response status. |
 | `src/filter.rs` | `SkillFilter` parses `?skills=` globs (`!` excludes). `Visible` decides which skills and URIs a request may see. Invalid pattern → `-32602`. | Pure logic, no I/O. Narrows visibility only; it is not access control. |
 | `src/source.rs` | `SkillSource` trait and `S3Source`. Downloads the tarball and unpacks it safely into a staging dir, then swaps it in for the root. | Extension point for new skill sources: implement `SkillSource` (`root`, `fetch(etag)`). Knows nothing about MCP. |
-| `tests/http.rs` | Starts the real router on a random port. Checks open routes, auth, `skills/list`, `resources/read` and the filter. | Uses the public library API only. |
+| `tests/http.rs` | Starts the real router on a random port. Checks open routes, static and Entra auth against a fake Entra server (JWKS and token endpoint), the OAuth routes, `skills/list`, `resources/read` and the filter. Signs tokens with the test-only keys in `tests/fixtures/entra/`. | Uses the public library API only. |
 
-Middleware order on `/mcp`: `require_bearer` runs first, then `refresh` (S3 mode with `SKILLS_REFRESH_SECS` > 0), then
-the rmcp `StreamableHttpService`. Unauthenticated requests never trigger S3 calls.
+Middleware order on `/mcp`: `require_auth` runs first, then `refresh` (S3 mode with `SKILLS_REFRESH_SECS` > 0), then
+the rmcp `StreamableHttpService`. Requests that fail auth (`401`, `403`, `503`) never trigger S3 calls. Both
+middlewares are route layers, so they run only on `/mcp`.
+
+```mermaid
+flowchart TD
+    req["POST /mcp"] --> st{"static token<br/>matches?"}
+    st -- yes --> ok["refresh, then rmcp"]
+    st -- no --> en{"Entra<br/>configured?"}
+    en -- no --> u1["401 Bearer"]
+    en -- yes --> tok{"token present?"}
+    tok -- no --> u2["401 Bearer resource_metadata=..."]
+    tok -- yes --> keys{"JWKS key<br/>for kid?"}
+    keys -- "fetch failed" --> s503["503"]
+    keys -- "no RS256 / unknown kid" --> u2
+    keys -- found --> chk{"signature, iss, aud,<br/>exp, nbf valid?"}
+    chk -- no --> u2
+    chk -- yes --> role{"role in roles?"}
+    role -- no --> f403["403 insufficient_scope"]
+    role -- yes --> ok
+```
 
 Invariants:
 
@@ -191,11 +223,15 @@ flowchart TB
   `aarch64-unknown-linux-gnu`).
 - **MCP:** rmcp 3.12 (`server`, `skills-fs`, `transport-streamable-http-server`).
 - **HTTP:** axum 0.8, tokio.
-- **Auth:** `subtle` (constant-time token compare).
+- **Auth:** `subtle` (constant-time token compare); `jsonwebtoken` 12 with the `aws_lc_rs` backend
+  (JWK and RS256), chosen over the `rust_crypto` backend to avoid the `rsa` crate advisory
+  RUSTSEC-2023-0071.
+- **HTTP client:** `reqwest` 0.12 with rustls (JWKS fetch, token forwarding; also used by tests).
+- **JSON:** `serde`, `serde_json` (token claims, OAuth metadata).
 - **Filter:** `globset`.
 - **S3:** `aws-config`, `aws-sdk-s3`; `flate2` + `tar` to unpack.
 - **Logging:** `tracing`, `tracing-subscriber` (JSON).
-- **Tests:** `cargo test`, `reqwest`, `tempfile`.
+- **Tests:** `cargo test`, `reqwest`, `tempfile`; a fake Entra server in `tests/http.rs`.
 - **Build:** Nix (`shell.nix`, pinned nixpkgs; `.envrc` for direnv), cargo-lambda, Zig.
 - **Dependency gates:** cargo-deny (`deny.toml`), cargo-machete, both from `shell.nix`.
 - **Infrastructure:** Terraform ≥ 1.6, providers `aws ~> 6.0`, `archive ~> 2.4`,
@@ -206,15 +242,30 @@ flowchart TB
 
 ## 6.1 Security
 
-- **Authentication:** `/mcp` requires `Authorization: Bearer <token>`. The compare is constant
-  time. A failure returns `401` with `WWW-Authenticate: Bearer`. `/healthz` and `/version` are
-  open.
-- **Token lifecycle:** Terraform generates a random 48-character token (`random_password`) and
-  passes it as `MCP_BEARER_TOKEN`. The server refuses to start without it. Rotate with
+- **Authentication:** `/mcp` requires `Authorization: Bearer <token>`. The server accepts the
+  static token (constant-time compare) or, with Entra configured, a v2 Entra access token: RS256
+  only, signed by a JWKS key whose `kid` matches, exact `iss` and `aud` (API client ID GUID),
+  `exp` and `nbf` with 60 s leeway. Startup needs at least one mechanism. A failure returns `401`
+  with `WWW-Authenticate: Bearer`; with Entra it adds `resource_metadata`. A JWKS fetch failure
+  returns `503`. `/healthz`, `/version` and the OAuth routes are open.
+- **Authorization:** an Entra token must carry `ENTRA_REQUIRED_ROLE` in `roles`, otherwise `403`
+  with `error="insufficient_scope"`. Scopes (`scp`) are not checked. A valid token, static or
+  Entra, sees every skill. `?skills=` only narrows the view.
+- **Challenge headers on Lambda:** the Function URL renames `WWW-Authenticate` to
+  `x-amzn-Remapped-www-authenticate`, so deployed clients see neither `resource_metadata` nor
+  `insufficient_scope`. They find the login through the `/.well-known` routes instead
+  ([fact](facts/aws-lambda/function-url-remaps-www-authenticate-header.md)).
+- **Token lifecycle:** Terraform generates a random 48-character static token (`random_password`)
+  and passes it as `MCP_BEARER_TOKEN`. Rotate with
   `terraform apply -replace=random_password.bearer`. Clients should read it from an env var
-  (see README § Use it from a project), so config files hold no secret.
-- **Authorization:** none per client. Any token holder sees every skill. `?skills=` only
-  narrows the view.
+  (see README § Use it from a project), so config files hold no secret. Entra tokens are issued
+  and refreshed by Entra through the `/oauth/token` pass-through. The server stores no token and
+  holds no client secret; the client is a public client. Revoke Entra access by removing the
+  user's role assignment; tokens already issued stay valid until `exp`.
+- **OAuth pass-through:** `/oauth/authorize` and `/oauth/token` drop `resource` and reach only the
+  configured tenant's endpoints. The token route accepts at most 16 KiB and logs only the
+  response status. Advertised URLs come from the request `Host`; token validation does not depend
+  on them.
 - **DNS rebinding:** rmcp checks the `Host` header against `MCP_ALLOWED_HOSTS`. Default on
   Lambda is `*`; it can be pinned to the Function URL host after the first apply.
 - **IAM:** the role has only `AWSLambdaBasicExecutionRole`. S3 mode adds `s3:GetObject` on the
@@ -228,7 +279,8 @@ flowchart TB
 - Logs: JSON on stdout via `tracing`, filter `RUST_LOG` (default `info,rmcp=warn`), into a
   CloudWatch log group with 14-day retention.
 - Key events: catalog loaded (count, source, ETag), `starting` (allowed hosts, git SHA),
-  `skills reloaded`, `skills refresh failed`, `skills refresh timed out`.
+  `skills reloaded`, `skills refresh failed`, `skills refresh timed out`, `jwks fetch failed`,
+  `token request forwarded` (status only), `token endpoint unreachable`.
 - Version: `GET /version` returns the git SHA of the build (`-dirty` suffix for uncommitted
   builds). The MCP server info version is `<crate version>+<sha>`.
 - Health: `GET /healthz` returns `ok`; LWA uses it as the readiness check.
@@ -247,16 +299,16 @@ flowchart TB
 
 # 7. Key Decisions (ADRs)
 
-No ADR files exist yet. The decisions below are evident from the code, README and commit
-history. Record new or revised decisions as ADRs in `docs/documents/architecture/adr/` with the
-`lab-architecture-decision-records` skill.
+ADRs live in [`docs/documents/architecture/adr/`](documents/architecture/adr/README.md). D1 to D9
+below are evident from the code, README and commit history and have no ADR file. Record new or
+revised decisions as ADRs with the `lab-architecture-decision-records` skill.
 
 | ID | Decision | Status | Rationale |
 |---|---|---|---|
 | D1 | Rust with rmcp as the MCP SDK | Accepted | Official Rust SDK; its `skills-fs` feature provides the SEP-2640 skills catalog. |
 | D2 | AWS Lambda + Lambda Web Adapter + Function URL | Accepted | The server stays a plain axum app that runs the same locally and on Lambda. A Function URL gives HTTPS without API Gateway. |
 | D3 | Stateless MCP transport with JSON responses | Accepted | Protocol `2026-07-28` has no sessions, each invocation can land on a new instance, and the Function URL buffers responses. |
-| D4 | Static bearer token checked in the app; Function URL auth `NONE` | Accepted | MCP clients can send a header (`.mcp.json`); token generated and rotated by Terraform. |
+| D4 | Auth checked in the app; Function URL auth `NONE`. Static bearer token, Entra ID token with a required app role, or both | Accepted | MCP clients can send a header (`.mcp.json`); static token generated and rotated by Terraform. Entra via a stateless OAuth pass-through that strips `resource`: [ADR 0001](documents/architecture/adr/0001-entra-id-auth-via-oauth-pass-through.md). |
 | D5 | Two skill sources: bundled (default) or S3 tarball | Accepted | Bundled is simplest. S3 changes skills without a redeploy (commit `dacd2f2`). |
 | D6 | Request-driven S3 refresh with a bounded wait | Accepted | Lambda freezes between invocations, so timers do not work; an idle function makes no S3 calls. |
 | D7 | Per-client `?skills=` glob filter | Accepted | Lets each project choose its skills from one endpoint (PR #2). Not access control. |
@@ -268,16 +320,20 @@ history. Record new or revised decisions as ADRs in `docs/documents/architecture
 | ID | Type | Description | Severity | Mitigation |
 |---|---|---|---|---|
 | R1 | Risk | Terraform state is local (`terraform/terraform.tfstate`) and holds the bearer token in clear text. Lost state also loses the deployment's tracking. | <!-- TODO(owner) --> | Use the commented-out S3 backend in `terraform/versions.tf` (encrypted, locked). |
-| R2 | Risk | One shared static token for all clients. No per-client identity, revocation or audit. A leak exposes every skill until rotation. | <!-- TODO(owner) --> | Rotate with `-replace=random_password.bearer`. <!-- TODO(owner): decide if per-client auth is needed. --> |
+| R2 | Risk | The static token is shared by all its clients. It has no per-client identity, revocation or audit. A leak exposes every skill until rotation. Terraform always sets it, also with Entra configured. | <!-- TODO(owner) --> | Use Entra ID for per-user identity and role-based revocation (README § Entra ID). Rotate the static token with `-replace=random_password.bearer`. |
 | R3 | Risk | Terraform sets `MCP_ALLOWED_HOSTS` to `*` by default, which disables the rmcp DNS-rebinding check. | <!-- TODO(owner) --> | Pin `allowed_hosts` to the Function URL host after the first apply (README § Host allowlist). |
 | R4 | Risk | S3 mode: cold starts fail until the tarball is published, and whenever S3 is unreachable at cold start. | <!-- TODO(owner) --> | Publish the tarball right after the first apply. |
 | R5 | Debt | The LWA layer version is pinned by hand (`lwa_layer_version`), with no automated update check. | <!-- TODO(owner) --> | Check the LWA README on upgrades. |
 | R6 | Debt | README says to commit `.terraform.lock.hcl`, but `.gitignore` ignores `terraform/.terraform.lock.hcl`. | <!-- TODO(owner) --> | Decide one rule and align README and `.gitignore`. |
 | R8 | Risk | The whole skill tree is held in memory on a 256 MB function. A large skill set raises memory use. | <!-- TODO(owner) --> | rmcp skips skills over its per-skill file/byte limits; raise `memory_size` if needed. |
+| R9 | Risk | The Entra login depends on current Claude Code and Entra behaviour, verified with Claude Code 2.1.332 (docs/facts/claude-code/, docs/facts/entra-id/). A client that starts to check the metadata `issuer` against the token `iss`, or other changes, can break the pass-through. | <!-- TODO(owner) --> | Behaviour pinned in KB facts with the Claude Code version. The static token keeps working. |
 
 ## 8.1 Limitations
 
-- No per-client authorization: `?skills=` is a view filter, not access control.
+- No per-skill authorization: the Entra app role gates access to all skills, and any valid
+  token sees every skill. `?skills=` is a view filter, not access control.
+- Entra: single tenant and v2 tokens only. No `scp` check, no app-only (client credentials)
+  tokens, no dynamic client registration (clients use a pre-registered client ID).
 - No streaming (SSE) responses: the Function URL is `BUFFERED`.
 - No server-initiated notifications (for example `resources/list_changed`): the transport is
   stateless.

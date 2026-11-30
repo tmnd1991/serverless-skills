@@ -11,6 +11,13 @@ locals {
     }) : tomap({
     SKILLS_DIR = "/var/task/skills"
   })
+  # Only the entra_* variables that are set; the server rejects a partial set.
+  entra_env = { for k, v in {
+    ENTRA_TENANT_ID     = var.entra_tenant_id
+    ENTRA_CLIENT_ID     = var.entra_client_id
+    ENTRA_REQUIRED_ROLE = var.entra_required_role
+    ENTRA_SCOPE         = var.entra_scope
+  } : k => v if v != null }
 }
 
 # --- Artifact -----------------------------------------------------------------
@@ -118,7 +125,7 @@ resource "aws_lambda_function" "server" {
   layers           = [local.lwa_layer_arn]
 
   environment {
-    variables = merge(local.skills_env, {
+    variables = merge(local.skills_env, local.entra_env, {
       # LWA: the app (bootstrap) listens on this port; LWA proxies to it.
       AWS_LWA_PORT                 = "8080"
       PORT                         = "8080"
