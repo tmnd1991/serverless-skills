@@ -18,7 +18,7 @@ locals {
 check "dist_built" {
   assert {
     condition     = fileexists("${var.dist_dir}/bootstrap")
-    error_message = "${var.dist_dir}/bootstrap not found: run scripts/build.sh first."
+    error_message = "${var.dist_dir}/bootstrap not found: run scripts/build.sh aws first."
   }
 }
 

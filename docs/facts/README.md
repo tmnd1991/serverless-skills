@@ -19,8 +19,9 @@ Never write personal data, secrets, data snapshots or copies of existing docs.
 
 | Area | What belongs here |
 |---|---|
+| [cloud-sessions](cloud-sessions/README.md) | Sandbox network limits in Claude Code cloud sessions, and verified workarounds for project commands |
 
-No area exists yet. Create an area folder with its own `README.md` only when its first fact arrives.
+Create a new area folder with its own `README.md` only when its first fact arrives.
 
 ## Start here
 

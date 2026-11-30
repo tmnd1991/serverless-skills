@@ -20,9 +20,9 @@ variable "lwa_layer_version" {
 }
 
 variable "dist_dir" {
-  description = "Directory produced by scripts/build.sh (bootstrap, plus skills/ in bundled mode)."
+  description = "Directory produced by scripts/build.sh aws (bootstrap, plus skills/ in bundled mode)."
   type        = string
-  default     = "../dist"
+  default     = "../../dist/aws"
 }
 
 variable "skills_source" {

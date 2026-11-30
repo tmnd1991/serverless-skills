@@ -1,10 +1,15 @@
 /target
 /dist
 /.direnv
+terraform/*/.terraform/
+terraform/*/*.tfstate
+terraform/*/*.tfstate.*
+terraform/*/*.tfplan
+terraform/*/build/
+terraform/*/.terraform.lock.hcl
+terraform/*/terraform.tfvars
+# Pre-split layout: keeps not-yet-migrated state (it holds the token) out of git.
 terraform/.terraform/
 terraform/*.tfstate
 terraform/*.tfstate.*
-terraform/*.tfplan
-terraform/build/
-terraform/.terraform.lock.hcl
 terraform/terraform.tfvars

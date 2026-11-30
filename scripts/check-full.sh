@@ -22,7 +22,10 @@ cargo machete
 cargo deny check
 
 terraform fmt -check -recursive terraform
-# -backend=false: downloads the providers only; no state, no AWS credentials.
-# terraform/.terraform/ and the lock file are git-ignored.
-terraform -chdir=terraform init -backend=false -input=false >/dev/null
-terraform -chdir=terraform validate
+# One root module per cloud.
+# -backend=false: downloads the providers only; no state, no cloud credentials.
+# terraform/*/.terraform/ and the lock files are git-ignored.
+for module in terraform/aws terraform/azure; do
+  terraform -chdir="$module" init -backend=false -input=false >/dev/null
+  terraform -chdir="$module" validate
+done

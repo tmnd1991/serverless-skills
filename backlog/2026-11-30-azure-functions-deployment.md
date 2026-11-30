@@ -269,3 +269,81 @@ configured scope, `skills/list` returns `200`. In Blob mode, an uploaded tarball
 - Custom domains, VNet integration, always-ready instances and `functionTimeout` tuning on Azure.
 - Automatic migration of existing AWS Terraform state (the README documents the manual steps).
 - Container-image deployment on Flex Consumption.
+
+## ADR drafts (pending approval)
+
+The `lab-architecture-decision-records` skill requires explicit approval of each draft before it
+is written. Once approved, these become `docs/documents/architecture/adr/0001-…` to `0003-…` with
+an index `README.md`. Deciders: repository owner, with Claude Code.
+
+### ADR-0001: Deploy to Azure Functions Flex Consumption as a custom handler
+
+**Date**: 2026-11-30
+**Status**: proposed
+
+**Context.** The server runs only on AWS Lambda. A second target on Azure is wanted. Microsoft
+hosts self-hosted MCP servers as custom handlers, and only on the Flex Consumption plan (public
+preview). Linux Consumption retires on 2028-09-30. Premium bills always-on instances.
+
+**Decision.** Deploy the same binary to an Azure Functions Flex Consumption app (`FC1`, Linux,
+x86-64) as a custom handler. `azure/host.json` uses the `mcp-custom-handler` profile on port
+8080. Terraform lives in `terraform/azure/`, and the AWS module moves to `terraform/aws/`.
+`scripts/build.sh` and `scripts/deploy.sh` take the cloud as their first argument. One binary
+holds both the S3 and Blob SDKs.
+
+**Alternatives.** Azure Container Apps: a full reverse proxy, but it is not Azure Functions, as
+asked. Linux Consumption: retiring. Premium: always-on cost. Cargo features per cloud: smaller
+artifacts, but `cfg` branches and a larger test matrix.
+
+**Consequences.** One codebase serves both clouds with no runtime branches beyond configuration.
+The Terraform move breaks existing local state paths, and the script change breaks existing
+invocations. The README has migration steps. The Lambda zip grows with the Azure SDK. Self-hosted
+MCP on Functions is preview, so platform behaviour may change.
+
+### ADR-0002: Let a platform authenticate /mcp with MCP_AUTH=platform (revises D4)
+
+**Date**: 2026-11-30
+**Status**: proposed
+
+**Context.** On Azure, Microsoft Entra ID built-in authentication (App Service Authentication)
+validates a JWT in `Authorization: Bearer`. The app's static-token check reads the same header,
+so it would reject every Entra request. Entra gives per-user identity, which the static token
+lacks (R2).
+
+**Decision.** Add `MCP_AUTH=bearer|platform`, default `bearer`. In `platform` mode, the app skips
+its token check and trusts the platform in front. Starting in `platform` mode with
+`MCP_BEARER_TOKEN` set is an error. Terraform for Azure always sets `MCP_AUTH=platform` together
+with `auth_settings_v2` `require_authentication = true` and `Return401`, with no toggle. It uses
+an existing Entra app registration and an allow-list of client IDs.
+
+**Alternatives.** Entra plus a static token in a second header: defense in depth, but every client
+needs an OAuth login and a secret. Bearer token or function keys only: no per-user identity.
+Terraform-managed app registration (`azuread`): needs Entra write rights for the deployer.
+
+**Consequences.** Azure clients get per-user Entra identity. `MCP_BEARER_TOKEN` is no longer
+always required, which is a contract change. If the platform auth is misconfigured, `/mcp` is
+open; the coupled Terraform settings and a startup warning mitigate this. Entra has no Dynamic
+Client Registration, so every MCP client needs a pre-configured client ID, and client support
+varies.
+
+### ADR-0003: Fetch skills from Azure Blob Storage with the managed identity (extends D5)
+
+**Date**: 2026-11-30
+**Status**: proposed
+
+**Context.** S3 mode changes skills without a redeploy on AWS. Azure needs the same. Reading S3
+from Azure would need AWS credentials in Azure app settings.
+
+**Decision.** Add `BlobSource`, a second `SkillSource`. It reads `SKILLS_BLOB_URL` with the
+function's system-assigned managed identity. It does a conditional download (`If-None-Match`) and
+reuses the safe `install` and the request-driven `Refresher`. Terraform creates a separate
+versioned storage account (shared keys disabled) and grants `Storage Blob Data Reader` on the
+skills container only.
+
+**Alternatives.** Bundled only on Azure: simpler, but every skill change needs a redeploy. S3 from
+Azure: cross-cloud credentials. Raw REST with a hand-written token fetch: fewer crates, but it
+re-implements token caching that `azure_identity` provides.
+
+**Consequences.** Azure gets the same freshness and rollback (blob versions) as S3 mode. Blob mode
+works only on Azure. Setting both remote sources is a startup error. New dependencies:
+`azure_storage_blob`, `azure_identity`, `azure_core`.
