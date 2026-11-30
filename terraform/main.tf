@@ -113,16 +113,17 @@ resource "aws_cloudwatch_log_group" "lambda" {
 # --- Function -------------------------------------------------------------------
 
 resource "aws_lambda_function" "server" {
-  function_name    = var.function_name
-  role             = aws_iam_role.lambda.arn
-  runtime          = "provided.al2023"
-  architectures    = ["arm64"]
-  handler          = "bootstrap"
-  filename         = data.archive_file.lambda.output_path
-  source_code_hash = data.archive_file.lambda.output_base64sha256
-  memory_size      = var.memory_size
-  timeout          = var.timeout
-  layers           = [local.lwa_layer_arn]
+  function_name                  = var.function_name
+  role                           = aws_iam_role.lambda.arn
+  runtime                        = "provided.al2023"
+  architectures                  = ["arm64"]
+  handler                        = "bootstrap"
+  filename                       = data.archive_file.lambda.output_path
+  source_code_hash               = data.archive_file.lambda.output_base64sha256
+  memory_size                    = var.memory_size
+  timeout                        = var.timeout
+  reserved_concurrent_executions = var.reserved_concurrency
+  layers                         = [local.lwa_layer_arn]
 
   environment {
     variables = merge(local.skills_env, local.entra_env, {
