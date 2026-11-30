@@ -76,6 +76,12 @@ variable "timeout" {
   default     = 10
 }
 
+variable "reserved_concurrency" {
+  description = "Maximum concurrent Lambda executions. Requests above it get HTTP 429 from the Function URL. The account needs at least this much unreserved concurrency left."
+  type        = number
+  default     = 10
+}
+
 variable "log_retention_days" {
   description = "CloudWatch log retention in days."
   type        = number

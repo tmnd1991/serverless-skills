@@ -50,7 +50,7 @@ access token with a required app role, or both protect it. The skills come from 
 - **Writable disk is `/tmp` only.** S3 mode unpacks skills to `/tmp/skills`.
 - **Function URL host is unknown before creation.** The function cannot reference its own
   hostname in its environment, so the Terraform variable `allowed_hosts` defaults to `*`. The code default is loopback.
-- **Runtime:** `provided.al2023`, arm64, 256 MB, 10 s timeout (Terraform defaults).
+- **Runtime:** `provided.al2023`, arm64, 256 MB, 10 s timeout, 10 reserved concurrent executions (Terraform defaults).
 - **Development and builds use Nix** (`shell.nix`, loaded by `nix-shell` or direnv `.envrc`) to get a pinned toolchain. `scripts/build.sh` always runs in it.
 
 # 2. Level 1 — System Context
