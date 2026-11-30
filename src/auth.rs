@@ -11,7 +11,7 @@ use axum::{
 use subtle::ConstantTimeEq;
 
 use crate::{
-    entra::{Entra, EntraConfig, Verdict},
+    entra::{Entra, EntraConfig, EntraUser, Verdict},
     oauth,
 };
 
@@ -47,6 +47,15 @@ pub enum Auth {
         /// Entra ID settings.
         entra: EntraConfig,
     },
+}
+
+/// Who passed [`require_auth`], stored in the request extensions.
+#[derive(Debug, Clone)]
+pub(crate) enum Caller {
+    /// Presented the static bearer token.
+    Static,
+    /// Presented a valid Entra token.
+    Entra(EntraUser),
 }
 
 /// [`Auth`] with the Entra validator built.
@@ -89,7 +98,7 @@ impl Gate {
 /// Middleware: accept the static token, else a valid Entra token with the role.
 pub(crate) async fn require_auth(
     State(gate): State<Arc<Gate>>,
-    req: Request,
+    mut req: Request,
     next: Next,
 ) -> Response {
     let presented = req
@@ -108,6 +117,7 @@ pub(crate) async fn require_auth(
     if let (Some(p), Some(token)) = (&presented, gate.token())
         && bool::from(p.as_bytes().ct_eq(&token.0))
     {
+        req.extensions_mut().insert(Caller::Static);
         return next.run(req).await;
     }
     let Some(entra) = gate.entra() else {
@@ -117,7 +127,10 @@ pub(crate) async fn require_auth(
         return unauthorized(req.headers());
     };
     match entra.verify(&p).await {
-        Verdict::Valid => next.run(req).await,
+        Verdict::Valid(user) => {
+            req.extensions_mut().insert(Caller::Entra(user));
+            next.run(req).await
+        }
         Verdict::MissingRole => challenge(
             StatusCode::FORBIDDEN,
             HeaderValue::from_static("Bearer error=\"insufficient_scope\""),

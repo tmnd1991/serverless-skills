@@ -35,6 +35,7 @@ Client ──HTTPS──▶ Function URL (auth NONE, BUFFERED)
 | `src/source.rs` | `S3Source`: downloads `skills.tar.gz` and unpacks it safely under `/tmp` |
 | `src/main.rs` | Reads env vars, loads the catalog once, serves on `0.0.0.0:$PORT` |
 | `tests/http.rs` | Integration test: random port, checks auth (static and Entra against a fake Entra server), `skills/list` and `resources/read` |
+| `tests/usage_log.rs` | Integration test of the `skill used` log line, in its own binary so no other test hits the callsite |
 | `tests/fixtures/entra/` | Test-only RSA keys (PEM and JWK) to sign and verify Entra tokens in tests |
 | `skills/` | Skills to serve (sample: `hello`) |
 | `scripts/build.sh` | `cargo lambda build --release --arm64` → `dist/` (`bootstrap`, and `skills/` unless `--no-skills`) |
@@ -377,6 +378,26 @@ terraform apply -var "allowed_hosts=$(terraform output -raw function_url | sed -
 
 ```bash
 terraform apply -replace=random_password.bearer
+```
+
+### Usage logs
+
+Each skill fetch logs one `skill used` line: a `skills/get` call, or a `resources/read` of a
+`SKILL.md`. Listing skills and reading a skill's other files log nothing. Fields, under `fields`:
+
+| Field | Value |
+|---|---|
+| `method` | `skills/get` or `resources/read` |
+| `skill`, `uri` | Skill name and `SKILL.md` URI |
+| `auth` | `static` or `entra` |
+| `oid`, `user` | Entra only: the `oid` and `preferred_username` claims. `user` is usually an email, so the log group holds personal data. |
+
+Count fetches per user and skill with CloudWatch Logs Insights on `/aws/lambda/<function_name>`:
+
+```
+filter fields.message = "skill used"
+| stats count(*) as uses by fields.skill, fields.user, fields.auth
+| sort uses desc
 ```
 
 ### State

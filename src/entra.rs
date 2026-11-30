@@ -35,11 +35,20 @@ pub struct EntraConfig {
 /// The outcome of checking one bearer token.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Verdict {
-    Valid,
+    Valid(EntraUser),
     MissingRole,
     Invalid,
     /// The signing keys could not be fetched.
     Unavailable,
+}
+
+/// Who a valid Entra token belongs to, for the usage logs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct EntraUser {
+    /// The `oid` claim: the user's stable object ID.
+    pub(crate) oid: Option<String>,
+    /// The `preferred_username` claim, usually the email.
+    pub(crate) username: Option<String>,
 }
 
 /// Validates Entra tokens against keys fetched lazily from the JWKS URL.
@@ -153,12 +162,14 @@ fn rs256_kid(token: &str) -> Option<String> {
     (header.alg == Algorithm::RS256).then_some(header.kid)?
 }
 
-/// Only the claims checked beyond `jsonwebtoken`'s `Validation`. Unknown
-/// claims are ignored: Entra tokens carry many.
+/// Only the claims checked beyond `jsonwebtoken`'s `Validation`, plus the
+/// ones logged. Unknown claims are ignored: Entra tokens carry many.
 #[derive(Deserialize)]
 struct Claims {
     #[serde(default)]
     roles: Vec<String>,
+    oid: Option<String>,
+    preferred_username: Option<String>,
 }
 
 struct Validator {
@@ -182,7 +193,12 @@ impl Validator {
 
     fn check(&self, token: &str, key: &DecodingKey) -> Verdict {
         match decode::<Claims>(token, key, &self.validation) {
-            Ok(data) if data.claims.roles.contains(&self.required_role) => Verdict::Valid,
+            Ok(data) if data.claims.roles.contains(&self.required_role) => {
+                Verdict::Valid(EntraUser {
+                    oid: data.claims.oid,
+                    username: data.claims.preferred_username,
+                })
+            }
             Ok(_) => Verdict::MissingRole,
             Err(_) => Verdict::Invalid,
         }
@@ -233,9 +249,26 @@ mod tests {
         Validator::new(&config()).check(token, &DecodingKey::from_jwk(&jwk).unwrap())
     }
 
+    const ANONYMOUS: EntraUser = EntraUser {
+        oid: None,
+        username: None,
+    };
+
     #[test]
     fn token_with_role_is_valid() {
-        assert_eq!(check(&sign(&claims(), KEY1_PEM)), Verdict::Valid);
+        assert_eq!(check(&sign(&claims(), KEY1_PEM)), Verdict::Valid(ANONYMOUS));
+    }
+
+    #[test]
+    fn valid_token_carries_the_user() {
+        let mut c = claims();
+        c["oid"] = json!("oid-1");
+        c["preferred_username"] = json!("ada@example.test");
+        let user = EntraUser {
+            oid: Some("oid-1".into()),
+            username: Some("ada@example.test".into()),
+        };
+        assert_eq!(check(&sign(&c, KEY1_PEM)), Verdict::Valid(user));
     }
 
     #[test]
@@ -268,7 +301,7 @@ mod tests {
     fn clock_skew_within_leeway_is_accepted() {
         let mut c = claims();
         c["exp"] = json!(now() - 30);
-        assert_eq!(check(&sign(&c, KEY1_PEM)), Verdict::Valid);
+        assert_eq!(check(&sign(&c, KEY1_PEM)), Verdict::Valid(ANONYMOUS));
     }
 
     #[test]

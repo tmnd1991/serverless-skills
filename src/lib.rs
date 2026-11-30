@@ -30,7 +30,7 @@ use rmcp::{
         GetSkillRequestParams, GetSkillResult, Implementation, ListResourcesResult,
         ListSkillsResult, PaginatedRequestParams, ReadResourceDirectoryRequestParams,
         ReadResourceDirectoryResult, ReadResourceRequestParams, ReadResourceResponse, Resource,
-        ServerCapabilities, ServerConfig,
+        ServerCapabilities, ServerConfig, Skill,
     },
     service::RequestContext,
     transport::streamable_http_server::{
@@ -39,6 +39,7 @@ use rmcp::{
 };
 use tokio::{sync::watch, time::Instant};
 
+use crate::auth::Caller;
 pub use crate::auth::{Auth, BearerToken};
 pub use crate::entra::EntraConfig;
 use crate::filter::{SkillFilter, Visible};
@@ -90,12 +91,14 @@ impl ServerHandler for SkillServer {
         req: GetSkillRequestParams,
         ctx: RequestContext<RoleServer>,
     ) -> Result<GetSkillResult, ErrorData> {
-        self.visible(&ctx)?
+        let skill = self
+            .visible(&ctx)?
             .skills
             .into_iter()
             .find(|s| s.uri == req.uri)
-            .map(GetSkillResult::new)
-            .ok_or_else(|| ErrorData::invalid_params(format!("unknown skill {}", req.uri), None))
+            .ok_or_else(|| ErrorData::invalid_params(format!("unknown skill {}", req.uri), None))?;
+        log_use(&ctx, "skills/get", &skill);
+        Ok(GetSkillResult::new(skill))
     }
 
     async fn read_resource_directory(
@@ -136,12 +139,17 @@ impl ServerHandler for SkillServer {
         req: ReadResourceRequestParams,
         ctx: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
-        self.visible(&ctx)?
+        let visible = self.visible(&ctx)?;
+        let content = visible
             .allows_uri(&req.uri)
             .then(|| self.skills.read_resource(&req.uri))
             .flatten()
-            .map(Into::into)
-            .ok_or_else(|| ErrorData::resource_not_found(req.uri, None))
+            .ok_or_else(|| ErrorData::resource_not_found(req.uri.clone(), None))?;
+        // Reading a skill's SKILL.md is a use; reading its other files is not.
+        if let Some(skill) = visible.skills.iter().find(|s| s.uri == req.uri) {
+            log_use(&ctx, "resources/read", skill);
+        }
+        Ok(content.into())
     }
 }
 
@@ -154,6 +162,28 @@ impl SkillServer {
         };
         Ok(Visible::new(self.skills.skills(), filter.as_ref()))
     }
+}
+
+/// Log that the caller fetched `skill`, for usage stats.
+fn log_use(ctx: &RequestContext<RoleServer>, method: &str, skill: &Skill) {
+    let caller = ctx
+        .extensions
+        .get::<axum::http::request::Parts>()
+        .and_then(|parts| parts.extensions.get::<Caller>());
+    let (auth, user) = match caller {
+        Some(Caller::Static) => ("static", None),
+        Some(Caller::Entra(user)) => ("entra", Some(user)),
+        None => ("unknown", None),
+    };
+    tracing::info!(
+        method,
+        skill = %skill.frontmatter.name,
+        uri = %skill.uri,
+        auth,
+        oid = user.and_then(|u| u.oid.as_deref()),
+        user = user.and_then(|u| u.username.as_deref()),
+        "skill used"
+    );
 }
 
 /// Which `Host` header values the MCP transport accepts.
