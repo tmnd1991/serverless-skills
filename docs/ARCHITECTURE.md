@@ -368,9 +368,9 @@ flowchart TB
 - Instances share no state. Each warm instance keeps its own catalog snapshot, rebuilt on cold
   start.
 - S3 and Blob refresh failures and timeouts keep the old skills. The next attempt is one interval later.
-- A refresh is capped at `2 × SKILLS_FETCH_TIMEOUT_SECS`. A request waits at most
-  `SKILLS_REFRESH_WAIT_MS` for it, then is served with the current skills. A whole Blob download
-  times out after `SKILLS_FETCH_TIMEOUT_SECS`.
+- A fetch, at cold start or on refresh, is capped at `2 × SKILLS_FETCH_TIMEOUT_SECS` for every
+  source. A request waits at most `SKILLS_REFRESH_WAIT_MS` for a refresh, then is served with the
+  current skills.
 - Unpacking goes to a staging dir and is swapped in only on success.
 - Cold start in S3 or Blob mode fails if the tarball cannot be fetched (no fallback).
 - Skills rollback: restore an older S3 object version (S3 mode) or blob version (Blob mode), or

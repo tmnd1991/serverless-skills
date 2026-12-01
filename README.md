@@ -62,7 +62,7 @@ Client ──HTTPS──▶ Entra ID built-in auth (Return401; /healthz and /ver
 | `SKILLS_BLOB_URL` | unset | `https://<account>.blob.core.windows.net/<container>/<blob>` of a skills `.tar.gz`. When set, it replaces `SKILLS_DIR` (Blob mode). It authenticates with the function's managed identity, so it works only on Azure. A query string (SAS token) is refused. Set at most one of `SKILLS_S3_URI` and `SKILLS_BLOB_URL`. |
 | `SKILLS_REFRESH_SECS` | `60` | S3 or Blob mode: minimum seconds between update checks. `0` means cold start only. |
 | `SKILLS_REFRESH_WAIT_MS` | `300` | S3 or Blob mode: how long a request waits for a running update before it is served with the current skills. |
-| `SKILLS_FETCH_TIMEOUT_SECS` | `5` | S3 mode: S3 connect/read timeout. Blob mode: timeout of a whole download. A whole refresh is capped at twice this. |
+| `SKILLS_FETCH_TIMEOUT_SECS` | `5` | S3 mode: S3 connect/read timeout. S3 or Blob mode: a whole fetch (download and unpack), at cold start or on refresh, is capped at twice this. |
 | `PORT` | `8080` | Listen port. |
 | `MCP_ALLOWED_HOSTS` | loopback | `Host` header allowlist used by rmcp against DNS rebinding. Unset means `localhost`/`127.0.0.1`/`::1`, `*` means any host, or give a comma-separated list. |
 | `RUST_LOG` | `info,rmcp=warn` | Log filter. Logs are JSON on stdout. |
@@ -382,7 +382,6 @@ Updates reach the function as in [Skills from S3](#skills-from-s3): cold-start d
 keep the old skills, and the same safe unpacking. The differences:
 - The function reads the blob with its system-assigned managed identity. It holds no storage key
   or SAS token.
-- A whole download times out after `SKILLS_FETCH_TIMEOUT_SECS`.
 - **Rollback:** restore a previous version of the blob. The account keeps versions.
 
 To publish from a separate skills repo, run the same upload in CI with an identity that has

@@ -46,15 +46,13 @@ impl Auth {
     /// mode means `bearer`, which needs a non-empty token. `platform` refuses
     /// a token, so nobody believes the app still checks it.
     pub fn parse(mode: Option<&str>, token: Option<String>) -> anyhow::Result<Self> {
-        let token = token.filter(|t| !t.is_empty());
         match mode.map(str::trim) {
-            None | Some("" | "bearer") => {
-                let token = token.context("MCP_BEARER_TOKEN must be set to a non-empty value")?;
-                Ok(Self::Bearer(BearerToken::new(token)?))
-            }
+            None | Some("" | "bearer") => BearerToken::new(token.unwrap_or_default())
+                .context("MCP_BEARER_TOKEN must be set to a non-empty value")
+                .map(Self::Bearer),
             Some("platform") => {
                 anyhow::ensure!(
-                    token.is_none(),
+                    token.as_deref().is_none_or(str::is_empty),
                     "MCP_AUTH=platform does not check MCP_BEARER_TOKEN: unset MCP_BEARER_TOKEN"
                 );
                 Ok(Self::Platform)

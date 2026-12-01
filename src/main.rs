@@ -27,7 +27,7 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     let auth = Auth::parse(
-        env_nonempty("MCP_AUTH").as_deref(),
+        std::env::var("MCP_AUTH").ok().as_deref(),
         std::env::var("MCP_BEARER_TOKEN").ok(),
     )?;
     if let Auth::Platform = auth {
@@ -42,24 +42,24 @@ async fn main() -> anyhow::Result<()> {
         env_nonempty("SKILLS_BLOB_URL"),
     )?;
     let fetch_timeout = || env_u64("SKILLS_FETCH_TIMEOUT_SECS", 5).map(Duration::from_secs);
-    let (skills, refresher) = match from {
+    let Loaded { skills, refresher } = match from {
         SkillsFrom::S3(uri) => {
             let timeout = fetch_timeout()?;
             let source = S3Source::new(&uri, PathBuf::from(REMOTE_ROOT), timeout).await?;
-            let remote = load_remote(Arc::new(source), &uri, timeout).await?;
-            (remote.skills, remote.refresher)
+            load_remote(Arc::new(source), &uri, timeout).await?
         }
         SkillsFrom::Blob(url) => {
-            let timeout = fetch_timeout()?;
-            let source = BlobSource::new(&url, PathBuf::from(REMOTE_ROOT), timeout)?;
-            let remote = load_remote(Arc::new(source), &url, timeout).await?;
-            (remote.skills, remote.refresher)
+            let source = BlobSource::new(&url, PathBuf::from(REMOTE_ROOT))?;
+            load_remote(Arc::new(source), &url, fetch_timeout()?).await?
         }
         SkillsFrom::Dir(root) => {
             let skills = load_catalog(&root)
                 .with_context(|| format!("loading skills from {}", root.display()))?;
             tracing::info!(skills = skills.skills().len(), dir = %root.display(), "skills catalog loaded");
-            (skills, None)
+            Loaded {
+                skills,
+                refresher: None,
+            }
         }
     };
     tracing::info!(?allowed_hosts, git_sha = skills_server::GIT_SHA, "starting");
@@ -113,24 +113,26 @@ fn skills_from(
     }
 }
 
-/// A catalog fetched from a remote source, and the refresher that keeps it
-/// in sync (`None` when `SKILLS_REFRESH_SECS=0`).
-struct RemoteSkills {
+/// The skills catalog, and the refresher that keeps a remote one in sync
+/// (`None` for a local directory or when `SKILLS_REFRESH_SECS=0`).
+struct Loaded {
     skills: Arc<SkillCatalog>,
     refresher: Option<Arc<Refresher>>,
 }
 
-/// Fetch the skills once from `source`, then build its refresher.
+/// Fetch the skills once from `source`, then build its refresher. The first
+/// fetch has the same bound as a refresh: twice `fetch_timeout`.
 async fn load_remote(
     source: Arc<dyn SkillSource>,
     uri: &str,
     fetch_timeout: Duration,
-) -> anyhow::Result<RemoteSkills> {
+) -> anyhow::Result<Loaded> {
     let refresh_secs = env_u64("SKILLS_REFRESH_SECS", 60)?;
     let refresh_wait = Duration::from_millis(env_u64("SKILLS_REFRESH_WAIT_MS", 300)?);
-    let etag = source
-        .fetch(None)
+    let task_timeout = fetch_timeout.saturating_mul(2);
+    let etag = tokio::time::timeout(task_timeout, source.fetch(None))
         .await
+        .with_context(|| format!("fetching skills from {uri} timed out"))?
         .with_context(|| format!("fetching skills from {uri}"))?;
     let skills = load_catalog(source.root())?;
     tracing::info!(skills = skills.skills().len(), %uri, ?etag, "skills catalog loaded");
@@ -144,11 +146,11 @@ async fn load_remote(
             RefreshConfig {
                 interval: Duration::from_secs(secs),
                 wait: refresh_wait,
-                task_timeout: fetch_timeout.saturating_mul(2),
+                task_timeout,
             },
         )),
     };
-    Ok(RemoteSkills { skills, refresher })
+    Ok(Loaded { skills, refresher })
 }
 
 fn env_nonempty(name: &str) -> Option<String> {

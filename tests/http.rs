@@ -18,14 +18,10 @@ fn bearer() -> Auth {
 }
 
 async fn spawn_server() -> String {
-    spawn_server_with(&bundled_skills(), bearer()).await
+    spawn_server_at(&bundled_skills(), bearer()).await
 }
 
-async fn spawn_server_at(dir: &Path) -> String {
-    spawn_server_with(dir, bearer()).await
-}
-
-async fn spawn_server_with(dir: &Path, auth: Auth) -> String {
+async fn spawn_server_at(dir: &Path, auth: Auth) -> String {
     let skills = load_catalog(dir).unwrap();
     let app = build_router(
         skills,
@@ -116,17 +112,17 @@ async fn mcp_rejects_missing_or_wrong_token() {
 
 #[tokio::test]
 async fn platform_mode_serves_mcp_without_an_app_token() {
-    let base = spawn_server_with(&bundled_skills(), Auth::Platform).await;
+    let base = spawn_server_at(&bundled_skills(), Auth::Platform).await;
     let client = reqwest::Client::new();
 
     // The platform in front owns the Authorization header (an Entra JWT).
-    for bearer in [None, Some("eyJ0eXAiOiJKV1QifQ.platform.jwt")] {
+    for jwt in [None, Some("eyJ0eXAiOiJKV1QifQ.platform.jwt")] {
         let mut req = mcp_request(&client, &base, "skills/list", None, json!({}));
-        if let Some(bearer) = bearer {
-            req = req.bearer_auth(bearer);
+        if let Some(jwt) = jwt {
+            req = req.bearer_auth(jwt);
         }
         let resp = req.send().await.unwrap();
-        assert_eq!(resp.status(), 200, "bearer {bearer:?}");
+        assert_eq!(resp.status(), 200, "jwt {jwt:?}");
         let body: Value = resp.json().await.unwrap();
         let skills = body["result"]["skills"].as_array().expect("skills array");
         assert!(
@@ -208,7 +204,7 @@ async fn skills_query_filters_every_method() {
         )
         .unwrap();
     }
-    let base = spawn_server_at(tmp.path()).await;
+    let base = spawn_server_at(tmp.path(), bearer()).await;
     let q = "?skills=git-*,aws-*,!aws-legacy";
 
     let names = |body: &Value| -> Vec<String> {

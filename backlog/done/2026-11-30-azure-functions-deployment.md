@@ -283,7 +283,7 @@ from `archive_file` keeps mode `0755`. The x86-64 binary needs glibc 2.30 or lat
 Azure binary in platform mode answered `/mcp` without a token and printed the expected startup
 errors.
 
-Deviation: none from the tasks. Additions: `BlobLocation` also refuses a query string (a SAS
+Deviation: none from the tasks. Additions: the Blob URL check also refuses a query string (a SAS
 token would reach the logs), and the lockfile bumps yanked `sha2` 0.11.2 to 0.11.3, which failed
 `cargo deny` on `main` too.
 

@@ -17,7 +17,6 @@ use std::{
 use anyhow::Context;
 use aws_sdk_s3::Client;
 use azure_core::{
-    Bytes,
     credentials::TokenCredential,
     http::{Etag, StatusCode, Url},
 };
@@ -112,52 +111,20 @@ impl SkillSource for S3Source {
 /// gzipped tarball of the skills root, read with the managed identity.
 pub struct BlobSource {
     client: BlobClient,
-    location: BlobLocation,
     root: PathBuf,
-    timeout: Duration,
 }
 
 impl BlobSource {
-    /// Parse `url` and build a client that authenticates with the system-assigned
-    /// managed identity. A whole download times out after `timeout`.
-    pub fn new(url: &str, root: PathBuf, timeout: Duration) -> anyhow::Result<Self> {
-        let location = BlobLocation::parse(url)?;
+    /// Validate `url` and build a client that authenticates with the
+    /// system-assigned managed identity.
+    pub fn new(url: &str, root: PathBuf) -> anyhow::Result<Self> {
+        let url = blob_url(url)?;
         let credential: Arc<dyn TokenCredential> =
             ManagedIdentityCredential::new(None).context("creating managed identity credential")?;
-        let client = BlobClient::new(location.url()?, Some(credential), None)
-            .with_context(|| format!("creating blob client for {location}"))?;
-        Ok(Self {
-            client,
-            location,
-            root,
-            timeout,
-        })
+        let client = BlobClient::new(url.clone(), Some(credential), None)
+            .with_context(|| format!("creating blob client for {url}"))?;
+        Ok(Self { client, root })
     }
-
-    /// The blob and its ETag, or `None` when its ETag still equals `etag`.
-    async fn download(&self, etag: Option<String>) -> anyhow::Result<Option<Downloaded>> {
-        let options = BlobClientDownloadOptions {
-            if_none_match: etag.map(Etag::from),
-            ..Default::default()
-        };
-        let resp = match self.client.download(Some(options)).await {
-            Ok(resp) => resp,
-            Err(e) if e.http_status() == Some(StatusCode::NotModified) => return Ok(None),
-            Err(e) => return Err(e.into()),
-        };
-        let etag = resp
-            .properties
-            .etag
-            .context("download returned no ETag")?
-            .to_string();
-        let archive = resp.body.collect().await?;
-        Ok(Some(Downloaded { etag, archive }))
-    }
-}
-
-struct Downloaded {
-    etag: String,
-    archive: Bytes,
 }
 
 impl SkillSource for BlobSource {
@@ -167,70 +134,55 @@ impl SkillSource for BlobSource {
 
     fn fetch(&self, etag: Option<String>) -> BoxFuture<'_, anyhow::Result<Option<String>>> {
         Box::pin(async move {
-            let downloaded = tokio::time::timeout(self.timeout, self.download(etag))
-                .await
-                .with_context(|| format!("download {} timed out", self.location))?
-                .with_context(|| format!("download {}", self.location))?;
-            let Some(Downloaded { etag, archive }) = downloaded else {
-                return Ok(None);
+            let options = BlobClientDownloadOptions {
+                if_none_match: etag.map(Etag::from),
+                ..Default::default()
             };
+            let resp = match self.client.download(Some(options)).await {
+                Ok(resp) => resp,
+                Err(e) if e.http_status() == Some(StatusCode::NotModified) => return Ok(None),
+                Err(e) => {
+                    return Err(
+                        anyhow::Error::new(e).context(format!("download {}", self.client.url()))
+                    );
+                }
+            };
+            let etag = resp
+                .properties
+                .etag
+                .context("download returned no ETag")?
+                .to_string();
+            let bytes = resp.body.collect().await?;
             let root = self.root.clone();
-            tokio::task::spawn_blocking(move || install(&archive, &root)).await??;
+            tokio::task::spawn_blocking(move || install(&bytes, &root)).await??;
             Ok(Some(etag))
         })
     }
 }
 
-/// A validated blob URL, split into its parts.
-#[derive(Debug)]
-struct BlobLocation {
-    /// `https://<host>/`, the storage account endpoint.
-    account: String,
-    container: String,
-    /// The blob name; it may contain `/`.
-    blob: String,
-}
-
-impl BlobLocation {
-    /// Accept only `https://<host>/<container>/<blob>`. A query string is
-    /// refused: a SAS token in it would end up in the logs.
-    fn parse(url: &str) -> anyhow::Result<Self> {
-        let invalid = || {
-            anyhow::anyhow!(
-                "expected https://<account>.blob.core.windows.net/<container>/<blob>, got {:?}",
-                url.split('?').next().unwrap_or_default()
-            )
-        };
-        let parsed = Url::parse(url).map_err(|_| invalid())?;
-        let host = parsed.host_str().filter(|h| !h.is_empty());
-        let (Some(host), "https", None, None) =
-            (host, parsed.scheme(), parsed.query(), parsed.fragment())
-        else {
-            return Err(invalid());
-        };
-        let (container, blob) = parsed
-            .path()
-            .strip_prefix('/')
-            .and_then(|path| path.split_once('/'))
-            .filter(|(container, blob)| !container.is_empty() && !blob.is_empty())
-            .ok_or_else(invalid)?;
-        let port = parsed.port().map(|p| format!(":{p}")).unwrap_or_default();
-        Ok(Self {
-            account: format!("https://{host}{port}/"),
-            container: container.into(),
-            blob: blob.into(),
-        })
+/// Accept only `https://<host>/<container>/<blob>`. A query string is
+/// refused: a SAS token in it would end up in the logs.
+fn blob_url(url: &str) -> anyhow::Result<Url> {
+    let invalid = || {
+        anyhow::anyhow!(
+            "expected https://<account>.blob.core.windows.net/<container>/<blob>, got {:?}",
+            url.split('?').next().unwrap_or_default()
+        )
+    };
+    let parsed = Url::parse(url).map_err(|_| invalid())?;
+    let has_container_and_blob = parsed
+        .path()
+        .strip_prefix('/')
+        .and_then(|path| path.split_once('/'))
+        .is_some_and(|(container, blob)| !container.is_empty() && !blob.is_empty());
+    let valid = parsed.scheme() == "https"
+        && parsed.query().is_none()
+        && parsed.fragment().is_none()
+        && has_container_and_blob;
+    if !valid {
+        return Err(invalid());
     }
-
-    fn url(&self) -> anyhow::Result<Url> {
-        Ok(Url::parse(&self.to_string())?)
-    }
-}
-
-impl std::fmt::Display for BlobLocation {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}{}/{}", self.account, self.container, self.blob)
-    }
+    Ok(parsed)
 }
 
 /// Unpack a `.tar.gz` into a fresh staging dir, then swap it in for `root`.
@@ -309,33 +261,27 @@ mod tests {
     }
 
     #[test]
-    fn blob_location_splits_a_blob_url() {
-        let loc =
-            BlobLocation::parse("https://acct.blob.core.windows.net/skills/skills.tar.gz").unwrap();
-        assert_eq!(loc.account, "https://acct.blob.core.windows.net/");
-        assert_eq!(loc.container, "skills");
-        assert_eq!(loc.blob, "skills.tar.gz");
-        assert_eq!(
-            loc.url().unwrap().as_str(),
-            "https://acct.blob.core.windows.net/skills/skills.tar.gz"
-        );
-        let nested =
-            BlobLocation::parse("https://acct.blob.core.windows.net/c/dir/x.tar.gz").unwrap();
-        assert_eq!(nested.blob, "dir/x.tar.gz");
+    fn blob_url_accepts_a_container_and_blob() {
+        let url = blob_url("https://acct.blob.core.windows.net/skills/skills.tar.gz").unwrap();
+        assert_eq!(url.host_str(), Some("acct.blob.core.windows.net"));
+        assert_eq!(url.path(), "/skills/skills.tar.gz");
+        let nested = blob_url("https://acct.blob.core.windows.net/c/dir/x.tar.gz").unwrap();
+        assert_eq!(nested.path(), "/c/dir/x.tar.gz");
     }
 
     #[test]
-    fn blob_location_rejects_other_urls() {
+    fn blob_url_rejects_other_urls() {
         for bad in [
             "http://acct.blob.core.windows.net/skills/x.tar.gz",
             "https://acct.blob.core.windows.net/skills",
             "https://acct.blob.core.windows.net/skills/",
             "https://acct.blob.core.windows.net//x.tar.gz",
             "https://acct.blob.core.windows.net/skills/x.tar.gz?sv=2024&sig=secret",
+            "https://acct.blob.core.windows.net/skills/x.tar.gz#frag",
             "s3://b/k",
             "not a url",
         ] {
-            let err = BlobLocation::parse(bad).unwrap_err().to_string();
+            let err = blob_url(bad).unwrap_err().to_string();
             assert!(
                 err.contains("https://<account>.blob.core.windows.net/<container>/<blob>"),
                 "{bad}: {err}"

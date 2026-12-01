@@ -1,11 +1,15 @@
+locals {
+  function_url = "https://${azurerm_function_app_flex_consumption.server.default_hostname}/"
+}
+
 output "function_url" {
   description = "Base URL of the function app. The MCP endpoint is <function_url>mcp."
-  value       = "https://${azurerm_function_app_flex_consumption.server.default_hostname}/"
+  value       = local.function_url
 }
 
 output "mcp_endpoint" {
   description = "Full MCP endpoint URL."
-  value       = "https://${azurerm_function_app_flex_consumption.server.default_hostname}/mcp"
+  value       = "${local.function_url}mcp"
 }
 
 output "resource_group" {
