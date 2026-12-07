@@ -4,6 +4,8 @@
 **Status**: proposed
 **Deciders**: Antonio Murgia
 
+Plan: [backlog/2026-12-07-skill-bundles.md](../../../../backlog/2026-12-07-skill-bundles.md)
+
 ## Context
 
 A skill can hold scripts, templates and other files next to `SKILL.md`. Its instructions refer to
