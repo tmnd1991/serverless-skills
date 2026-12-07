@@ -131,7 +131,7 @@ flowchart LR
 
 | From | To | Protocol | Purpose |
 |---|---|---|---|
-| MCP client | Function URL | HTTPS, JSON-RPC (MCP Streamable HTTP) | `skills/list`, `skills/get`, `resources/list`, `resources/read`, `resources/directory/read` |
+| MCP client | Function URL | HTTPS, JSON-RPC (MCP Streamable HTTP) | `skills/list`, `skills/get`, `resources/list`, `resources/read`, `resources/directory/read`. `tools/list` answers an empty list (the server has no tools; Copilot calls it). |
 | Agent shell (`curl`) | Function URL | HTTPS `GET /bundle/{name}` with a signed URL | Downloads a skill's files as `tar.gz` ([ADR 0002](documents/architecture/adr/0002-skill-files-via-signed-bundle-url.md)) |
 | Function URL | LWA → bootstrap | Lambda invoke, then HTTP on `localhost:8080` | Request forwarding |
 | bootstrap | S3 | HTTPS, `GetObject` with `If-None-Match` | Cold-start download; conditional refresh (unchanged tarball costs one `304`) |

@@ -182,6 +182,14 @@ async fn skills_list_and_read_with_valid_token() {
     assert!(text.contains("name: hello"));
 }
 
+#[tokio::test]
+async fn tools_list_is_empty_not_method_not_found() {
+    let base = spawn_server().await;
+    let body = call(&base, "", "tools/list", json!({})).await;
+    assert!(body.get("error").is_none(), "tools/list failed: {body}");
+    assert_eq!(body["result"]["tools"], json!([]));
+}
+
 async fn call(base: &str, query: &str, method: &str, params: Value) -> Value {
     let client = reqwest::Client::new();
     let uri = params["uri"].as_str().map(str::to_owned);

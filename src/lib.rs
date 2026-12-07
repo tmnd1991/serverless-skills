@@ -76,6 +76,7 @@ impl ServerHandler for SkillServer {
         ServerConfig::new(
             ServerCapabilities::builder()
                 .enable_resources()
+                .enable_tools()
                 .enable_skills_with_directory_read()
                 .build(),
         )
