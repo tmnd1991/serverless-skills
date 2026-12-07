@@ -16,3 +16,6 @@ terraform/*/*.tfplan
 terraform/*/build/
 terraform/*/.terraform.lock.hcl
 terraform/*/terraform.tfvars
+# S3 backend bucket and region.
+terraform/*.tfbackend
+terraform/*/*.tfbackend

@@ -193,7 +193,7 @@ flowchart TB
     subgraph dev["Maintainer workstation"]
         build["scripts/build.sh<br/>(nix-shell, cargo lambda --arm64)"]
         dist[("dist/<br/>bootstrap, skills/")]
-        tf["terraform/<br/>local state"]
+        tf["terraform/<br/>S3 state"]
         build --> dist --> tf
     end
     subgraph region["AWS region (default eu-west-1)"]
@@ -234,7 +234,7 @@ flowchart TB
 - **Tests:** `cargo test`, `reqwest`, `tempfile`; a fake Entra server in `tests/http.rs`.
 - **Build:** Nix (`shell.nix`, pinned nixpkgs; `.envrc` for direnv), cargo-lambda, Zig.
 - **Dependency gates:** cargo-deny (`deny.toml`), cargo-machete, both from `shell.nix`.
-- **Infrastructure:** Terraform ≥ 1.6, providers `aws ~> 6.0`, `archive ~> 2.4`,
+- **Infrastructure:** Terraform ≥ 1.10, providers `aws ~> 6.0`, `archive ~> 2.4`,
   `random ~> 3.6`.
 - **Runtime:** AWS Lambda `provided.al2023` arm64, AWS Lambda Web Adapter layer.
 
@@ -319,7 +319,7 @@ revised decisions as ADRs with the `lab-architecture-decision-records` skill.
 
 | ID | Type | Description | Severity | Mitigation |
 |---|---|---|---|---|
-| R1 | Risk | Terraform state is local (`terraform/terraform.tfstate`) and holds the bearer token in clear text. Lost state also loses the deployment's tracking. | <!-- TODO(owner) --> | Use the commented-out S3 backend in `terraform/versions.tf` (encrypted, locked). |
+| R1 | Risk | The Terraform state is in S3 and holds the bearer token in clear text: whoever reads the state bucket has the token. Lost state also loses the deployment's tracking. | <!-- TODO(owner) --> | The state bucket is private, encrypted and versioned, and the backend locks the state. |
 | R2 | Risk | The static token is shared by all its clients. It has no per-client identity, revocation or audit. A leak exposes every skill until rotation. Terraform always sets it, also with Entra configured. | <!-- TODO(owner) --> | Use Entra ID for per-user identity and role-based revocation (README § Entra ID). Rotate the static token with `-replace=random_password.bearer`. |
 | R3 | Risk | Terraform sets `MCP_ALLOWED_HOSTS` to `*` by default, which disables the rmcp DNS-rebinding check. | <!-- TODO(owner) --> | Pin `allowed_hosts` to the Function URL host after the first apply (README § Host allowlist). |
 | R4 | Risk | S3 mode: cold starts fail until the tarball is published, and whenever S3 is unreachable at cold start. | <!-- TODO(owner) --> | Publish the tarball right after the first apply. |

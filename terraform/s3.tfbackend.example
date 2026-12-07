@@ -1,0 +1,2 @@
+bucket = "my-terraform-state-bucket"
+region = "eu-west-1"

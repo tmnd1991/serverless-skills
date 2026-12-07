@@ -6,7 +6,7 @@
 - [rmcp](https://github.com/modelcontextprotocol/rust-sdk) for the MCP server, axum for HTTP, tokio as runtime.
 - AWS SDK for Rust (`aws-sdk-s3`) for the optional S3 skills source.
 - AWS Lambda (`provided.al2023`, arm64) behind the AWS Lambda Web Adapter.
-- Terraform `>= 1.6` with the `aws`, `archive` and `random` providers (`terraform/`).
+- Terraform `>= 1.10` with the `aws`, `archive` and `random` providers (`terraform/`).
 - Nix (`shell.nix`) with cargo-lambda and Zig for the Lambda build, and cargo-deny and cargo-machete for the dependency gates.
 
 ## Development Setup
