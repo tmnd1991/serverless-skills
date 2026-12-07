@@ -16,7 +16,10 @@ command, and the skill's files land in `.tmp-skills/skills/<name>/`. The user lo
   `/version`, `/mcp` (behind `auth::require_auth`) and the Entra routes from `src/oauth.rs`.
 - `src/oauth.rs`: private `base_url(headers)` builds `<proto>://<host>` from
   `X-Forwarded-Proto` and `Host`.
-- `src/source.rs`: unpacks `tar.gz` with `flate2` and `tar`. No code writes archives.
+- `src/source.rs`: unpacks `tar.gz` with `flate2` and `tar` via `unpack_in`, which applies the
+  mode in each tar header. No code writes archives except a test helper that sets `0o644`.
+- Bundled mode: Terraform `archive_file` zips `dist/`. `bootstrap` runs on Lambda, so the zip
+  keeps at least its executable bit.
 - `Cargo.toml`: `subtle`, `flate2`, `tar` present. `sha2` is in `Cargo.lock` only, as a
   transitive dependency.
 - Terraform: `random_password.bearer` sets `MCP_BEARER_TOKEN`.
@@ -34,6 +37,10 @@ command, and the skill's files land in `.tmp-skills/skills/<name>/`. The user lo
 | Archive | `tar.gz`, entries under `skills/<name>/`. |
 | TTL | `BUNDLE_URL_TTL_SECS`, default `300`. |
 | Signed fields | Skill name and `exp`, not the content hash (ADR-0002 Alternative 7). |
+| Library API | Breaking `AppConfig` change accepted. |
+| No signing key | Startup fails. The feature is always on. |
+| Permission bits | The archive keeps the Unix permission bits of the served files. No forced modes, no extra instructions about them. |
+| Test skill | Test fixture only. `skills/` stays unchanged. |
 
 ## Approach
 
@@ -41,28 +48,28 @@ command, and the skill's files land in `.tmp-skills/skills/<name>/`. The user lo
 
 | Env var | Terraform | Meaning |
 |---|---|---|
-| `BUNDLE_SIGNING_KEY` | `random_password.bundle_key` (48 chars), always set | HMAC-SHA256 key. Unset: no `/bundle` route, no injected block. |
+| `BUNDLE_SIGNING_KEY` | `random_password.bundle_key` (48 chars), always set | HMAC-SHA256 key. Required: unset, empty or shorter than 32 bytes fails startup with an error naming the variable. |
 | `BUNDLE_URL_TTL_SECS` | variable `bundle_url_ttl_secs`, default `300` | Lifetime of a signed URL. Must be `> 0`. |
-
-A key shorter than 32 bytes fails startup.
 
 **Signing** (new module `src/bundle.rs`):
 - `sig = lowercase hex(HMAC-SHA256(key, "<name>\n<exp>"))`, `exp` in Unix seconds.
 - Check: recompute, compare with `subtle` in constant time, then `now <= exp`.
 - The key type redacts itself in `Debug`, like `BearerToken`.
 
-**Route** `GET /bundle/{name}?exp=<u64>&sig=<hex>`, open, outside `require_auth` and the
-refresher:
+**Route** `GET /bundle/{name}?exp=<u64>&sig=<hex>`, always mounted, open, outside
+`require_auth` and the refresher:
 - Missing or malformed `exp`/`sig`, bad signature, expired: `403`, empty body.
 - Valid signature, unknown skill: `404`.
 - Otherwise `200`, `Content-Type: application/gzip`, `Cache-Control: no-store`, body = archive.
 - Logs `skill bundle served` with the skill name. Never logs `sig`.
 
-**Archive**: built per request from the current catalog, the same one the MCP handler serves.
-Entries `skills/<name>/<path>`, regular files and directories only.
+**Archive**: built per request. The catalog decides which skill exists and which files it has.
+Entries `skills/<name>/<path>`, regular files and directories only. Each entry keeps the Unix
+permission bits of the served file. If the catalog does not expose them, read them from the file
+under the catalog root (`SKILLS_DIR` or `/tmp/skills`). No mode is forced.
 
 **Injected block**: appended to the text of `skill://<name>/SKILL.md` when the skill has at least
-one other file and a key is set. `<base>` comes from `base_url` (moved to a shared place):
+one other file. `<base>` comes from `base_url` (moved to a shared place):
 
 ````markdown
 
@@ -90,14 +97,14 @@ otherwise format by hand.
 |---|---|---|
 | Signing and archive | New module | `src/bundle.rs` (new) |
 | MCP handler | `read_resource` appends the block to `SKILL.md` | `src/lib.rs` |
-| `AppConfig` (public lib API) | New field `bundle: Option<BundleConfig>`. **Breaking for library users** that build it with a struct literal (only `main.rs` and `tests/` today). | `src/lib.rs` |
+| `AppConfig` (public lib API) | New required field `bundle: BundleConfig`. **Breaking for library users** that build it with a struct literal (only `main.rs` and `tests/` today). Accepted by the user. | `src/lib.rs` |
 | HTTP contract | New open route `GET /bundle/{name}`. `resources/read` of `SKILL.md` returns changed text. | `src/lib.rs`, `src/bundle.rs` |
 | `base_url` | Moved out of `src/oauth.rs` so both modules use it | `src/oauth.rs`, new shared location |
-| Env config | Two new vars | `src/main.rs` |
+| Env config | Two new vars. `BUNDLE_SIGNING_KEY` is required, so every local run and deployment must set it. | `src/main.rs` |
 | Terraform | New key, new variable, two env vars | `terraform/main.tf`, `terraform/variables.tf`, `terraform/terraform.tfvars.example` |
 | Dependencies | `hmac`, `sha2`; cargo-deny check | `Cargo.toml`, `deny.toml` if needed |
 | Docs | README (config, flow, Claude Code allow rule); ARCHITECTURE (§2, §3, D4, new risk, limitations); ADR-0002 to `accepted` | `README.md`, `docs/ARCHITECTURE.md`, ADR |
-| Sample skill | A sample skill with a script, to test and demo | `skills/` |
+| Test fixture | A skill with `SKILL.md` and an executable `scripts/run.sh`; a skill with only `SKILL.md` | `tests/fixtures/` |
 | Tests | Unit tests in `src/bundle.rs`; integration tests in `tests/http.rs` | |
 
 ## Risks
@@ -106,8 +113,10 @@ otherwise format by hand.
 |---|---|---|---|
 | Leaked URL works until `exp` | Med | Low | 300 s TTL, one skill, read-only. Key rotation revokes all. |
 | Compromised skills source injects scripts the agent runs | Low | High | Private versioned bucket; Claude Code asks before running scripts unless allowed. |
-| The rmcp catalog does not expose file bytes or Unix modes | Med | Med | Check in T2 first. Fallback: read files from the catalog root on disk. |
-| Scripts lose the executable bit | High | Low | See open question 2. |
+| The rmcp catalog does not expose file bytes or Unix modes | Med | Med | Check in T2 first. Fallback: read them from the catalog root on disk. |
+| The skills source drops permission bits before the server sees them (`build.sh` copy, `archive_file` zip, a publisher `tar` without modes) | Med | Low | Check each path in T2. The server passes on what it has; it does not fix modes. |
+| S3 refresh swaps the catalog root while an archive is built from disk | Low | Low | The request fails with `500`; the agent retries. |
+| Existing local runs and deployments without `BUNDLE_SIGNING_KEY` stop starting | High | Med | Terraform sets the key. README local-dev snippet sets it. Startup error names the variable. |
 | Claude Code allow rules do not match the `&&` command | Med | Low | Verify in T10; change the command shape or the documented rules. |
 | `Host` forged by the caller | Low | Low | Affects only that caller's response. Pin `allowed_hosts` (R3). |
 
@@ -116,7 +125,7 @@ otherwise format by hand.
 ### AC-1: Valid URL downloads the skill
 **Given** a key and a skill `scripted` with `SKILL.md` and `scripts/run.sh`
 **When** a client calls `GET /bundle/scripted` with a URL signed now
-**Then** the response is `200` `application/gzip`, and the archive holds `skills/scripted/SKILL.md` and `skills/scripted/scripts/run.sh` with the stored bytes
+**Then** the response is `200` `application/gzip`, and the archive holds `skills/scripted/SKILL.md` and `skills/scripted/scripts/run.sh` with the stored bytes and the stored permission bits (`0644` and `0755` in the fixture)
 
 ### AC-2: Expired URL is refused
 **Given** a URL with `exp` one second in the past and a valid signature
@@ -143,10 +152,10 @@ otherwise format by hand.
 **When** a client reads its `SKILL.md`
 **Then** the text equals the stored file
 
-### AC-7: No key, no feature
-**Given** `BUNDLE_SIGNING_KEY` unset
-**When** a client reads `skill://scripted/SKILL.md` and calls `GET /bundle/scripted`
-**Then** the text equals the stored file and the route answers `404`
+### AC-7: No key, no start
+**Given** `BUNDLE_SIGNING_KEY` unset or empty
+**When** `main.rs` builds the config
+**Then** it fails with an error naming `BUNDLE_SIGNING_KEY`
 
 ### AC-8: Other resources are unchanged
 **Given** a key
@@ -165,18 +174,18 @@ otherwise format by hand.
 
 ### AC-11: End to end in Claude Code (manual)
 **Given** the deployed function, `.mcp.json` and the allow rules from README
-**When** a user asks Claude Code, on Linux and on Windows 11, to use the sample skill
-**Then** the agent runs the command without an extra prompt, the files are in `.tmp-skills/skills/<name>/`, `.tmp-skills/` is in `.gitignore`, and the skill's script runs
+**When** a user asks Claude Code, on Linux and on Windows 11, to use a skill with a script (see open question 1)
+**Then** the agent runs the command without an extra prompt, the files are in `.tmp-skills/skills/<name>/`, `.tmp-skills/` is in `.gitignore`, `scripts/run.sh` keeps its executable bit on Linux, and the script runs
 
 ## Tasks
 
 - [ ] T1 — `src/bundle.rs`: key type, sign and verify with an injected clock. Unit tests. — AC-2, AC-3
-- [ ] T2 — Check what the rmcp catalog exposes (bytes, modes). Archive builder from the catalog. Unit test round trip. (depends on T1) — AC-1
-- [ ] T3 — `BundleConfig` in `AppConfig`; mount `GET /bundle/{name}` only with a key, outside auth and refresh. (depends on T2) — AC-1 to AC-4, AC-7, AC-10
+- [ ] T2 — Check what the rmcp catalog exposes (bytes, modes) and whether `build.sh`, `archive_file` and S3 unpack keep modes. Archive builder that keeps permission bits. Unit test round trip. (depends on T1) — AC-1
+- [ ] T3 — Required `BundleConfig` in `AppConfig`; always mount `GET /bundle/{name}`, outside auth and refresh. (depends on T2) — AC-1 to AC-4, AC-10
 - [ ] T4 — Share `base_url`; append the block in `read_resource`. (depends on T3) — AC-5 to AC-8
-- [ ] T5 — `main.rs`: parse `BUNDLE_SIGNING_KEY` and `BUNDLE_URL_TTL_SECS`. Unit tests. (depends on T3) — AC-9
-- [ ] T6 — Integration tests in `tests/http.rs`: read `SKILL.md`, take the URL from the block, download, unpack, compare. (depends on T4) — AC-1 to AC-8, AC-10
-- [ ] T7 — Sample skill with a script in `skills/`. (depends on open question 3)
+- [ ] T5 — `main.rs`: parse `BUNDLE_SIGNING_KEY` and `BUNDLE_URL_TTL_SECS`. Unit tests. (depends on T3) — AC-7, AC-9
+- [ ] T6 — Test fixtures in `tests/fixtures/` (`scripts/run.sh` committed as `0755`). Integration tests in `tests/http.rs`: read `SKILL.md`, take the URL from the block, download, unpack, compare bytes and modes. (depends on T4) — AC-1 to AC-6, AC-8, AC-10
+- [ ] T7 — README local-dev snippet sets `BUNDLE_SIGNING_KEY`. (depends on T5)
 - [ ] T8 — Terraform: `random_password.bundle_key`, `bundle_url_ttl_secs`, env vars; tfvars example. (depends on T5)
 - [ ] T9 — Docs: README, ARCHITECTURE, ADR-0002 to `accepted`. (depends on T1–T8)
 - [ ] T10 — Deploy and verify AC-11 manually; record a fact with the Claude Code version. (depends on T8)
@@ -185,13 +194,10 @@ otherwise format by hand.
 
 ## Open questions
 
-1. **No key.** The plan keeps ADR-0002: with `BUNDLE_SIGNING_KEY` unset, the feature is off. Should
-   the server instead refuse to start without it?
-2. **Executable bit.** If the catalog has no Unix modes, every file arrives as `0644`. Options:
-   (a) the block tells the agent to run scripts through their interpreter (`bash scripts/run.sh`);
-   (b) the archive marks files under `scripts/` as `0755`; (c) keep modes from disk, if available.
-3. **Sample skill.** Add a new demo skill with a script to `skills/`, or keep `skills/` unchanged
-   and use a test fixture only?
+1. **Manual check skill.** `skills/` stays unchanged, so the deployed function has no skill with a
+   script. For AC-11, publish the fixture to a test deployment in S3 mode, or skip the manual check?
+2. **ADR-0002 is out of date.** It says the feature is off without a key and does not mention
+   permission bits. Update it with the plan, or at T9?
 
 ## Out of scope
 
