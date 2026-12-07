@@ -8,3 +8,11 @@ terraform/*.tfplan
 terraform/build/
 terraform/.terraform.lock.hcl
 terraform/terraform.tfvars
+# Per-cloud modules: local state holds the bearer token.
+terraform/*/.terraform/
+terraform/*/*.tfstate
+terraform/*/*.tfstate.*
+terraform/*/*.tfplan
+terraform/*/build/
+terraform/*/.terraform.lock.hcl
+terraform/*/terraform.tfvars
