@@ -1,5 +1,5 @@
 terraform {
-  required_version = ">= 1.6"
+  required_version = ">= 1.10"
 
   required_providers {
     aws = {
@@ -16,14 +16,14 @@ terraform {
     }
   }
 
-  # Local state by default. To share state, create the bucket and uncomment:
-  # backend "s3" {
-  #   bucket       = "my-terraform-state-bucket"
-  #   key          = "skills-server/terraform.tfstate"
-  #   region       = "eu-west-1"
-  #   use_lockfile = true
-  #   encrypt      = true
-  # }
+  # Bucket and region come from the git-ignored s3.tfbackend (see s3.tfbackend.example):
+  # terraform init -backend-config=s3.tfbackend
+  # The bucket is created outside this module. The state holds the bearer token.
+  backend "s3" {
+    key          = "skills-server/terraform.tfstate"
+    use_lockfile = true
+    encrypt      = true
+  }
 }
 
 provider "aws" {

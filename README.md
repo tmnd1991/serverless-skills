@@ -119,7 +119,7 @@ pinned nixpkgs with cargo-lambda, Zig and rustup; `rust-toolchain.toml` adds the
 ```bash
 cd terraform
 cp terraform.tfvars.example terraform.tfvars   # set region and lwa_layer_version
-terraform init
+terraform init -backend-config=s3.tfbackend   # see State
 terraform plan
 terraform apply
 ```
@@ -402,9 +402,11 @@ filter fields.message = "skill used"
 
 ### State
 
-State is local (`terraform/terraform.tfstate`) and contains the token. To share it, use the
-commented-out S3 backend in `terraform/versions.tf`. Commit `.terraform.lock.hcl` after your
-first `terraform init`.
+State is in S3 and contains the token: `skills-server/terraform.tfstate`, encrypted and locked.
+This module does not manage the bucket. Before the first `terraform init`, create a private,
+versioned bucket, restrict read access to it, and copy `terraform/s3.tfbackend.example` to
+`terraform/s3.tfbackend` with its name and region. Git ignores `s3.tfbackend`. Commit
+`.terraform.lock.hcl` after your first `terraform init`.
 
 ## Add a skill
 
