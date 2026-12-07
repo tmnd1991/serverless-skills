@@ -123,7 +123,7 @@ flowchart LR
 |---|---|---|
 | Function URL | AWS Lambda Function URL (`NONE`, `BUFFERED`) | Public HTTPS endpoint. No AWS auth; the app checks the token. |
 | LWA extension | AWS Lambda Web Adapter, arm64 layer (version set in `lwa_layer_version`) | Turns Lambda invocations into HTTP requests to the app on port 8080. Waits for `/healthz` before it sends traffic. |
-| bootstrap | Rust, axum 0.8, rmcp 3.12 | The MCP server. Routes: `GET /healthz` (open), `GET /version` (open, build git SHA), `POST /mcp` (static or Entra bearer token). Only with Entra configured, open: `GET /.well-known/oauth-protected-resource`, `GET /.well-known/oauth-protected-resource/mcp`, `GET /.well-known/oauth-authorization-server`, `GET /oauth/authorize` (`302` to Entra without `resource`), `POST /oauth/token` (forwarded to Entra without `resource`). Unknown paths answer `404`. Holds the skills catalog in memory. |
+| bootstrap | Rust, axum 0.8, rmcp 3.12 | The MCP server. Routes: `GET /healthz` (open), `GET /version` (open, build git SHA), `POST /mcp` (static or Entra bearer token), `GET /bundle/{name}` (open; a signed URL replaces the token). Only with Entra configured, open: `GET /.well-known/oauth-protected-resource`, `GET /.well-known/oauth-protected-resource/mcp`, `GET /.well-known/oauth-authorization-server`, `GET /oauth/authorize` (`302` to Entra without `resource`), `POST /oauth/token` (forwarded to Entra without `resource`). Unknown paths answer `404`. Holds the skills catalog in memory. |
 | Skills bucket | Amazon S3, versioning on, public access blocked | Stores `skills.tar.gz` in S3 mode. Created only when `skills_source = "s3"`. |
 | Log group | CloudWatch Logs | `/aws/lambda/<function_name>`, 14-day retention. |
 
@@ -132,6 +132,7 @@ flowchart LR
 | From | To | Protocol | Purpose |
 |---|---|---|---|
 | MCP client | Function URL | HTTPS, JSON-RPC (MCP Streamable HTTP) | `skills/list`, `skills/get`, `resources/list`, `resources/read`, `resources/directory/read` |
+| Agent shell (`curl`) | Function URL | HTTPS `GET /bundle/{name}` with a signed URL | Downloads a skill's files as `tar.gz` ([ADR 0002](documents/architecture/adr/0002-skill-files-via-signed-bundle-url.md)) |
 | Function URL | LWA → bootstrap | Lambda invoke, then HTTP on `localhost:8080` | Request forwarding |
 | bootstrap | S3 | HTTPS, `GetObject` with `If-None-Match` | Cold-start download; conditional refresh (unchanged tarball costs one `304`) |
 | bootstrap | CloudWatch Logs | stdout | JSON logs (`tracing`) |
@@ -247,7 +248,7 @@ flowchart TB
   only, signed by a JWKS key whose `kid` matches, exact `iss` and `aud` (API client ID GUID),
   `exp` and `nbf` with 60 s leeway. Startup needs at least one mechanism. A failure returns `401`
   with `WWW-Authenticate: Bearer`; with Entra it adds `resource_metadata`. A JWKS fetch failure
-  returns `503`. `/healthz`, `/version` and the OAuth routes are open.
+  returns `503`. `/healthz`, `/version`, the OAuth routes and `/bundle/{name}` are open.
 - **Authorization:** an Entra token must carry `ENTRA_REQUIRED_ROLE` in `roles`, otherwise `403`
   with `error="insufficient_scope"`. Scopes (`scp`) are not checked. A valid token, static or
   Entra, sees every skill. `?skills=` only narrows the view.
@@ -262,6 +263,12 @@ flowchart TB
   and refreshed by Entra through the `/oauth/token` pass-through. The server stores no token and
   holds no client secret; the client is a public client. Revoke Entra access by removing the
   user's role assignment; tokens already issued stay valid until `exp`.
+- **Bundle URLs:** `GET /bundle/{name}?exp=&sig=` has no bearer token, because the agent's shell
+  does not hold it. `sig` is HMAC-SHA256 over `<name>\n<exp>` with `BUNDLE_SIGNING_KEY`
+  (required, at least 32 bytes). The server compares it in constant time, then checks `exp`
+  (`BUNDLE_URL_TTL_SECS`, default 300). A bad, missing or expired link answers `403` with an empty
+  body; an unknown skill answers `404`. The URL is a bearer credential until `exp`. Terraform
+  generates the key; rotate it with `terraform apply -replace=random_password.bundle_key`.
 - **OAuth pass-through:** `/oauth/authorize` and `/oauth/token` drop `resource` and reach only the
   configured tenant's endpoints. The token route accepts at most 16 KiB and logs only the
   response status. Advertised URLs come from the request `Host`; token validation does not depend
@@ -308,12 +315,13 @@ revised decisions as ADRs with the `lab-architecture-decision-records` skill.
 | D1 | Rust with rmcp as the MCP SDK | Accepted | Official Rust SDK; its `skills-fs` feature provides the SEP-2640 skills catalog. |
 | D2 | AWS Lambda + Lambda Web Adapter + Function URL | Accepted | The server stays a plain axum app that runs the same locally and on Lambda. A Function URL gives HTTPS without API Gateway. |
 | D3 | Stateless MCP transport with JSON responses | Accepted | Protocol `2026-07-28` has no sessions, each invocation can land on a new instance, and the Function URL buffers responses. |
-| D4 | Auth checked in the app; Function URL auth `NONE`. Static bearer token, Entra ID token with a required app role, or both | Accepted | MCP clients can send a header (`.mcp.json`); static token generated and rotated by Terraform. Entra via a stateless OAuth pass-through that strips `resource`: [ADR 0001](documents/architecture/adr/0001-entra-id-auth-via-oauth-pass-through.md). |
+| D4 | Auth checked in the app; Function URL auth `NONE`. Static bearer token, Entra ID token with a required app role, or both | Accepted | MCP clients can send a header (`.mcp.json`); static token generated and rotated by Terraform; `/bundle` is the one open data route and uses a signed URL instead (D10). Entra via a stateless OAuth pass-through that strips `resource`: [ADR 0001](documents/architecture/adr/0001-entra-id-auth-via-oauth-pass-through.md). |
 | D5 | Two skill sources: bundled (default) or S3 tarball | Accepted | Bundled is simplest. S3 changes skills without a redeploy (commit `dacd2f2`). |
 | D6 | Request-driven S3 refresh with a bounded wait | Accepted | Lambda freezes between invocations, so timers do not work; an idle function makes no S3 calls. |
 | D7 | Per-client `?skills=` glob filter | Accepted | Lets each project choose its skills from one endpoint (PR #2). Not access control. |
 | D8 | Nix-based build (`shell.nix`) | Accepted | Pinned cross-compile toolchain (cargo-lambda, Zig, rustup) for arm64 (commit `76abbe1`). |
 | D9 | `MCP_ALLOWED_HOSTS = *` by default on Lambda | Accepted | The Function URL host is known only after the function exists; the token is the access control. |
+| D10 | Skill files reach the client through a signed bundle URL appended to `SKILL.md` | Accepted | No client writes MCP resources to disk and the shell holds no token: [ADR 0002](documents/architecture/adr/0002-skill-files-via-signed-bundle-url.md). |
 
 # 8. Risks and Technical Debt
 
@@ -327,6 +335,7 @@ revised decisions as ADRs with the `lab-architecture-decision-records` skill.
 | R6 | Debt | README says to commit `.terraform.lock.hcl`, but `.gitignore` ignores `terraform/.terraform.lock.hcl`. | <!-- TODO(owner) --> | Decide one rule and align README and `.gitignore`. |
 | R8 | Risk | The whole skill tree is held in memory on a 256 MB function. A large skill set raises memory use. | <!-- TODO(owner) --> | rmcp skips skills over its per-skill file/byte limits; raise `memory_size` if needed. |
 | R9 | Risk | The Entra login depends on current Claude Code and Entra behaviour, verified with Claude Code 2.1.332 (docs/facts/claude-code/, docs/facts/entra-id/). A client that starts to check the metadata `issuer` against the token `iss`, or other changes, can break the pass-through. | <!-- TODO(owner) --> | Behaviour pinned in KB facts with the Claude Code version. The static token keeps working. |
+| R10 | Risk | A leaked bundle URL downloads one skill until `exp`. A compromised skills source can now ship scripts that the agent runs, not only text. Every deployment needs `BUNDLE_SIGNING_KEY`, or it does not start. | <!-- TODO(owner) --> | Short TTL, one skill per URL, read-only route. The bucket is private and versioned; Claude Code asks before running scripts unless the user allows them. |
 
 ## 8.1 Limitations
 
@@ -341,3 +350,5 @@ revised decisions as ADRs with the `lab-architecture-decision-records` skill.
   once `SKILLS_REFRESH_SECS` has passed. `SKILLS_REFRESH_SECS = 0` means cold start only.
 - Bundled mode: skills change only with a redeploy.
 - Only regular files and directories in the tarball are served; links are dropped.
+- `resources/read` of `SKILL.md` returns the stored text plus a block with a signed link for skills that have other files, so the text changes on every read. Only skills whose names use letters, digits, `-`, `.` and `_` get the block.
+- A skill folder with a nested skill puts the nested files in the parent's bundle. `?skills=` does not filter `/bundle`.

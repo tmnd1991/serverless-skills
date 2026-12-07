@@ -4,6 +4,7 @@
 
 use std::{
     io,
+    num::NonZeroU64,
     path::Path,
     sync::{Arc, Mutex},
 };
@@ -12,7 +13,8 @@ use axum::{Router, routing::get};
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode, get_current_timestamp as now};
 use serde_json::{Value, json};
 use skills_server::{
-    AllowedHosts, AppConfig, Auth, BearerToken, EntraConfig, build_router, load_catalog,
+    AllowedHosts, AppConfig, Auth, BearerToken, BundleConfig, EntraConfig, SigningKey,
+    build_router, load_catalog,
 };
 use tracing_subscriber::fmt::MakeWriter;
 
@@ -91,6 +93,11 @@ async fn spawn_server() -> String {
     let config = AppConfig {
         auth,
         allowed_hosts: AllowedHosts::Loopback,
+        bundle: BundleConfig {
+            key: SigningKey::new("k".repeat(32)).unwrap(),
+            ttl_secs: NonZeroU64::new(300).unwrap(),
+            skills_root: skills.clone(),
+        },
     };
     serve(build_router(load_catalog(&skills).unwrap(), config, None).unwrap()).await
 }

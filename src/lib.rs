@@ -5,8 +5,10 @@
 //! integration tests can build the exact same router the Lambda runs.
 
 mod auth;
+mod bundle;
 mod entra;
 mod filter;
+mod http;
 mod oauth;
 mod source;
 
@@ -29,8 +31,8 @@ use rmcp::{
     model::{
         GetSkillRequestParams, GetSkillResult, Implementation, ListResourcesResult,
         ListSkillsResult, PaginatedRequestParams, ReadResourceDirectoryRequestParams,
-        ReadResourceDirectoryResult, ReadResourceRequestParams, ReadResourceResponse, Resource,
-        ServerCapabilities, ServerConfig, Skill,
+        ReadResourceDirectoryResult, ReadResourceRequestParams, ReadResourceResponse,
+        ReadResourceResult, Resource, ResourceContents, ServerCapabilities, ServerConfig, Skill,
     },
     service::RequestContext,
     transport::streamable_http_server::{
@@ -41,8 +43,11 @@ use tokio::{sync::watch, time::Instant};
 
 use crate::auth::Caller;
 pub use crate::auth::{Auth, BearerToken};
+use crate::bundle::Bundles;
+pub use crate::bundle::{BundleConfig, SigningKey};
 pub use crate::entra::EntraConfig;
 use crate::filter::{SkillFilter, Visible};
+use crate::http::base_url;
 pub use crate::source::{BoxFuture, S3Source, SkillSource};
 
 /// Git commit the binary was built from (`GIT_SHA` at compile time, set by
@@ -56,11 +61,12 @@ pub const GIT_SHA: &str = match option_env!("GIT_SHA") {
 #[derive(Clone)]
 struct SkillServer {
     skills: Arc<SkillCatalog>,
+    bundles: Arc<Bundles>,
 }
 
 impl SkillServer {
-    fn new(skills: Arc<SkillCatalog>) -> Self {
-        Self { skills }
+    fn new(skills: Arc<SkillCatalog>, bundles: Arc<Bundles>) -> Self {
+        Self { skills, bundles }
     }
 }
 
@@ -140,7 +146,7 @@ impl ServerHandler for SkillServer {
         ctx: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
         let visible = self.visible(&ctx)?;
-        let content = visible
+        let mut content = visible
             .allows_uri(&req.uri)
             .then(|| self.skills.read_resource(&req.uri))
             .flatten()
@@ -148,6 +154,7 @@ impl ServerHandler for SkillServer {
         // Reading a skill's SKILL.md is a use; reading its other files is not.
         if let Some(skill) = visible.skills.iter().find(|s| s.uri == req.uri) {
             log_use(&ctx, "resources/read", skill);
+            self.append_bundle_block(&ctx, &req.uri, &mut content);
         }
         Ok(content.into())
     }
@@ -161,6 +168,35 @@ impl SkillServer {
             None => None,
         };
         Ok(Visible::new(self.skills.skills(), filter.as_ref()))
+    }
+}
+
+impl SkillServer {
+    /// Append the download instructions to the text of a `SKILL.md` that has
+    /// other files. The signed link inside is why the text differs per read.
+    fn append_bundle_block(
+        &self,
+        ctx: &RequestContext<RoleServer>,
+        uri: &str,
+        content: &mut ReadResourceResult,
+    ) {
+        let Some(name) = uri
+            .strip_prefix("skill://")
+            .and_then(|rest| rest.strip_suffix("/SKILL.md"))
+        else {
+            return;
+        };
+        let Some(parts) = ctx.extensions.get::<axum::http::request::Parts>() else {
+            return;
+        };
+        let Some(block) = self.bundles.skill_block(&base_url(&parts.headers), name) else {
+            return;
+        };
+        for item in &mut content.contents {
+            if let ResourceContents::TextResourceContents { text, .. } = item {
+                text.push_str(&block);
+            }
+        }
     }
 }
 
@@ -224,6 +260,8 @@ pub struct AppConfig {
     pub auth: Auth,
     /// `Host` header values the MCP transport accepts.
     pub allowed_hosts: AllowedHosts,
+    /// How `/bundle` URLs are signed. Always on.
+    pub bundle: BundleConfig,
 }
 
 /// Load the skills catalog from `dir`. Call once at startup.
@@ -333,7 +371,8 @@ impl Refresher {
     }
 }
 
-/// Build the axum app: `/healthz` and `/version` (open), `/mcp` (authenticated),
+/// Build the axum app: `/healthz`, `/version` and `/bundle/{name}` (open; the
+/// last one needs a signed URL), `/mcp` (authenticated),
 /// and with Entra the OAuth discovery and pass-through routes (open).
 ///
 /// With a `refresher`, `/mcp` requests that pass auth may refresh the skills.
@@ -356,8 +395,10 @@ pub fn build_router(
         AllowedHosts::List(hosts) => transport.with_allowed_hosts(hosts),
     };
 
+    let bundles = Bundles::new(config.bundle, skills.clone());
+    let served = bundles.clone();
     let mcp = StreamableHttpService::new(
-        move || Ok(SkillServer::new(skills.clone())),
+        move || Ok(SkillServer::new(skills.clone(), served.clone())),
         Arc::new(NeverSessionManager::default()),
         transport,
     );
@@ -374,6 +415,7 @@ pub fn build_router(
     let router = Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route("/version", get(|| async { GIT_SHA }))
+        .merge(bundle::routes(bundles))
         .merge(protected);
     Ok(router.merge(oauth.unwrap_or_default()))
 }

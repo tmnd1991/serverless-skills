@@ -179,25 +179,30 @@ otherwise format by hand.
 
 ## Tasks
 
-- [ ] T1 — `src/bundle.rs`: key type, sign and verify with an injected clock. Unit tests. — AC-2, AC-3
-- [ ] T2 — Check what the rmcp catalog exposes (bytes, modes) and whether `build.sh`, `archive_file` and S3 unpack keep modes. Archive builder that keeps permission bits. Unit test round trip. (depends on T1) — AC-1
-- [ ] T3 — Required `BundleConfig` in `AppConfig`; always mount `GET /bundle/{name}`, outside auth and refresh. (depends on T2) — AC-1 to AC-4, AC-10
-- [ ] T4 — Share `base_url`; append the block in `read_resource`. (depends on T3) — AC-5 to AC-8
-- [ ] T5 — `main.rs`: parse `BUNDLE_SIGNING_KEY` and `BUNDLE_URL_TTL_SECS`. Unit tests. (depends on T3) — AC-7, AC-9
-- [ ] T6 — Test fixtures in `tests/fixtures/` (`scripts/run.sh` committed as `0755`). Integration tests in `tests/http.rs`: read `SKILL.md`, take the URL from the block, download, unpack, compare bytes and modes. (depends on T4) — AC-1 to AC-6, AC-8, AC-10
-- [ ] T7 — README local-dev snippet sets `BUNDLE_SIGNING_KEY`. (depends on T5)
-- [ ] T8 — Terraform: `random_password.bundle_key`, `bundle_url_ttl_secs`, env vars; tfvars example. (depends on T5)
-- [ ] T9 — Docs: README, ARCHITECTURE, ADR-0002 to `accepted`. (depends on T1–T8)
+- [x] T1 — `src/bundle.rs`: key type, sign and verify with an injected clock. Unit tests. — AC-2, AC-3
+- [x] T2 — Check what the rmcp catalog exposes (bytes, modes) and whether `build.sh`, `archive_file` and S3 unpack keep modes. Archive builder that keeps permission bits. Unit test round trip. (depends on T1) — AC-1
+- [x] T3 — Required `BundleConfig` in `AppConfig`; always mount `GET /bundle/{name}`, outside auth and refresh. (depends on T2) — AC-1 to AC-4, AC-10
+- [x] T4 — Share `base_url`; append the block in `read_resource`. (depends on T3) — AC-5 to AC-8
+- [x] T5 — `main.rs`: parse `BUNDLE_SIGNING_KEY` and `BUNDLE_URL_TTL_SECS`. Unit tests. (depends on T3) — AC-7, AC-9
+- [x] T6 — Test fixtures in `tests/fixtures/` (`scripts/run.sh` committed as `0755`). Integration tests in `tests/http.rs`: read `SKILL.md`, take the URL from the block, download, unpack, compare bytes and modes. (depends on T4) — AC-1 to AC-6, AC-8, AC-10
+- [x] T7 — README local-dev snippet sets `BUNDLE_SIGNING_KEY`. (depends on T5)
+- [x] T8 — Terraform: `random_password.bundle_key`, `bundle_url_ttl_secs`, env vars; tfvars example. (depends on T5)
+- [x] T9 — Docs: README, ARCHITECTURE, ADR-0002 to `accepted`. (depends on T1–T8)
 - [ ] T10 — Deploy and verify AC-11 manually; record a fact with the Claude Code version. (depends on T8)
 
 `./scripts/check-full.sh` passes after each task.
+
+Result of T2: the rmcp catalog lists a skill's files (`read_resource_directory`) and serves their
+bytes, but not their modes and not its root. `BundleConfig` therefore carries `skills_root`; the
+archive reads bytes and `rwx` bits from the files there (setuid bits dropped). Not checked here:
+whether `build.sh`, `archive_file` and a publisher's `tar` keep modes in a real deployment.
+`terraform` was not available when T8 was done, so `terraform fmt` and `validate` have not run.
 
 ## Open questions
 
 1. **Manual check skill.** `skills/` stays unchanged, so the deployed function has no skill with a
    script. For AC-11, publish the fixture to a test deployment in S3 mode, or skip the manual check?
-2. **ADR-0002 is out of date.** It says the feature is off without a key and does not mention
-   permission bits. Update it with the plan, or at T9?
+   Open; T10 waits on it.
 
 ## Out of scope
 

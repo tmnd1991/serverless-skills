@@ -42,6 +42,12 @@ resource "random_password" "bearer" {
   special = false
 }
 
+# HMAC key that signs the /bundle download URLs.
+resource "random_password" "bundle_key" {
+  length  = 48
+  special = false
+}
+
 # --- IAM ------------------------------------------------------------------------
 
 data "aws_iam_policy_document" "assume" {
@@ -132,6 +138,8 @@ resource "aws_lambda_function" "server" {
       PORT                         = "8080"
       AWS_LWA_READINESS_CHECK_PATH = "/healthz"
       MCP_BEARER_TOKEN             = random_password.bearer.result
+      BUNDLE_SIGNING_KEY           = random_password.bundle_key.result
+      BUNDLE_URL_TTL_SECS          = tostring(var.bundle_url_ttl_secs)
       MCP_ALLOWED_HOSTS            = var.allowed_hosts
       RUST_LOG                     = var.log_level
     })

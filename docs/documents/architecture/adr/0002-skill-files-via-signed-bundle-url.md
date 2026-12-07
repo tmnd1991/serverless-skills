@@ -1,7 +1,7 @@
 # ADR-0002: Materialize skill files locally through a signed bundle URL in `SKILL.md`
 
 **Date**: 2026-12-07
-**Status**: proposed
+**Status**: accepted
 **Deciders**: Antonio Murgia
 
 Plan: [backlog/2026-12-07-skill-bundles.md](../../../../backlog/2026-12-07-skill-bundles.md)
@@ -48,8 +48,10 @@ sequenceDiagram
   signature in constant time, then `exp`. It answers `403` for a bad or expired signature and
   `404` for an unknown skill. It ignores `?skills=`: the server signs only URLs for skills the
   request could see.
-- **Archive.** `tar.gz` of the skill folder, entries under `skills/<name>/`, regular files and
-  directories only.
+- **Archive.** `tar.gz` of the skill folder, entries under `skills/<name>/`, regular files only.
+  The catalog decides which skill and which files exist. Bytes and permission bits (`rwx`, no
+  setuid) come from the files under the catalog root. The server forces no mode and adds no
+  instruction about modes.
 - **Injected block.** `resources/read` of `skill://<name>/SKILL.md` returns the stored file plus an
   appended block, only when the skill has files other than `SKILL.md`. The block tells the agent
   to:
@@ -64,8 +66,10 @@ sequenceDiagram
   ```
 
 - **Base URL.** Built from `X-Forwarded-Proto` and `Host`, as the OAuth metadata is (ADR-0001).
-- **Without a key.** With `BUNDLE_SIGNING_KEY` unset, the server mounts no `/bundle` route and
-  injects no block. <!-- TODO(owner): confirm this, or make the key required at startup. -->
+- **Required key.** The server refuses to start without `BUNDLE_SIGNING_KEY` (at least 32 bytes).
+  The route is always mounted.
+- **Names.** Only skills whose name uses letters, digits, `-`, `.` and `_` get the block, so the
+  name is safe in a URL, a path and the shell command.
 
 ## Alternatives Considered
 
@@ -114,13 +118,15 @@ sequenceDiagram
 - Skill authors write plain relative paths. The server adds the setup instructions.
 - One permission rule covers every skill, for example
   `Bash(curl -fsSL --create-dirs -o .tmp-skills/*)` and `Bash(tar -xzf .tmp-skills/*)`.
-  <!-- TODO(owner): verify in Claude Code that these rules match the compound `&&` command. -->
+  <!-- TODO(owner): verify in Claude Code that these rules match the compound `&&` command (plan T10). -->
 
 ### Negative
 - `resources/read` of `SKILL.md` no longer returns the stored bytes. Clients that hash or cache
   it see a different value on every read, because the URL changes.
 - New open route and a new secret. D4 in ARCHITECTURE needs an amendment.
-- New dependency for HMAC (`hmac`). `sha2`, `subtle`, `flate2` and `tar` are already in use.
+- New dependencies `hmac` and `sha2`. `subtle`, `flate2` and `tar` are already in use.
+- `AppConfig` has a new required field `bundle`. This breaks library users that build it by hand.
+- Every deployment and local run needs `BUNDLE_SIGNING_KEY`.
 - Re-extracting overwrites files but does not delete files removed from the skill. Stale files
   stay until the user deletes `.tmp-skills/`.
 

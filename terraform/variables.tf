@@ -128,6 +128,17 @@ variable "entra_scope" {
   default     = null
 }
 
+variable "bundle_url_ttl_secs" {
+  description = "Seconds a signed /bundle download URL stays valid."
+  type        = number
+  default     = 300
+
+  validation {
+    condition     = var.bundle_url_ttl_secs > 0 && floor(var.bundle_url_ttl_secs) == var.bundle_url_ttl_secs
+    error_message = "bundle_url_ttl_secs must be a positive integer."
+  }
+}
+
 variable "log_level" {
   description = "RUST_LOG filter for the server."
   type        = string

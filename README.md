@@ -51,6 +51,8 @@ Client ──HTTPS──▶ Function URL (auth NONE, BUFFERED)
 | `ENTRA_CLIENT_ID` | unset | Client ID (GUID) of the API app registration. Tokens must have it as `aud`. |
 | `ENTRA_REQUIRED_ROLE` | unset | App role value that tokens must carry in `roles`, e.g. `Skills.Reader`. |
 | `ENTRA_SCOPE` | unset | Scope advertised to clients, e.g. `api://<client id>/skills.read`. |
+| `BUNDLE_SIGNING_KEY` | required | HMAC key for the skill download URLs (see [Skills with files](#skills-with-files)). At least 32 bytes. Unset, empty or too short: the server refuses to start and names the variable. |
+| `BUNDLE_URL_TTL_SECS` | `300` | Seconds a signed download URL stays valid. Must be above 0. |
 | `SKILLS_DIR` | `./skills` | Bundled mode: skills root. It is `/var/task/skills` on Lambda. |
 | `SKILLS_S3_URI` | unset | `s3://bucket/key` of a skills `.tar.gz`. When set, it replaces `SKILLS_DIR` (S3 mode). |
 | `SKILLS_REFRESH_SECS` | `60` | S3 mode: minimum seconds between update checks. `0` means cold start only. |
@@ -74,6 +76,7 @@ nix-shell                        # skip with direnv
 ./scripts/check-full.sh          # + cargo machete, cargo deny, terraform checks
 
 export TOKEN=dev-token
+export BUNDLE_SIGNING_KEY=dev-signing-key-0123456789abcdefghij   # at least 32 bytes
 MCP_BEARER_TOKEN=$TOKEN cargo run
 ```
 
@@ -139,6 +142,8 @@ What gets created:
   Terraform does not add these automatically the way the console does. Without them every
   request gets a 403.
 - a random 48-character bearer token, passed to the function as `MCP_BEARER_TOKEN`
+- a random 48-character signing key, passed as `BUNDLE_SIGNING_KEY`, and `bundle_url_ttl_secs`
+  (default `300`) as `BUNDLE_URL_TTL_SECS`
 - the `ENTRA_*` env vars, only for the `entra_*` variables you set (see [Entra ID](#entra-id))
 
 ### Skills from S3
@@ -228,6 +233,40 @@ be committed without the token. Each user sets it once:
 ```bash
 export SKILLS_MCP_TOKEN=$(terraform -chdir=terraform output -raw bearer_token)
 ```
+
+### Skills with files
+
+A skill can ship scripts and other files next to `SKILL.md`. MCP clients do not write resources
+to disk, so the server hands the agent a download link:
+
+1. The agent reads `skill://<name>/SKILL.md` through `/mcp`, with its usual login.
+2. If the skill has other files, the server appends a block to the text. It holds one `curl` and
+   `tar` command with a signed URL, `GET /bundle/<name>?exp=<unix>&sig=<hmac>`.
+3. The agent runs the command. The files land in `.tmp-skills/skills/<name>/` in the project. The
+   block also tells the agent to add `.tmp-skills/` to `.gitignore`.
+
+The URL carries its own signature, so the download needs no token and no second login. It is valid
+for `BUNDLE_URL_TTL_SECS` seconds and for one skill. After that the route answers `403`; the agent
+reads `SKILL.md` again for a new link. The archive keeps the permission bits of the files in the
+skills folder. Re-extracting overwrites files but does not delete files removed from the skill.
+
+To avoid a permission prompt for every skill, allow the command once in `.claude/settings.json`:
+
+```json
+{
+  "permissions": {
+    "allow": [
+      "Bash(curl -fsSL --create-dirs -o .tmp-skills/*)",
+      "Bash(tar -xzf .tmp-skills/*)"
+    ]
+  }
+}
+```
+
+<!-- TODO(owner): verify in Claude Code that these rules match the compound `&&` command (plan T10). -->
+
+Rotate the key with `terraform apply -replace=random_password.bundle_key`. Every URL issued
+before that stops working.
 
 ### Entra ID
 

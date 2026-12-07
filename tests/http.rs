@@ -2,6 +2,7 @@
 //! and Entra ID against a fake Entra), skills/list and the `?skills=` filter.
 
 use std::{
+    num::NonZeroU64,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -21,8 +22,8 @@ use axum::{
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode, get_current_timestamp as now};
 use serde_json::{Value, json};
 use skills_server::{
-    AllowedHosts, AppConfig, Auth, BearerToken, BoxFuture, EntraConfig, RefreshConfig, Refresher,
-    SkillSource, build_router, load_catalog,
+    AllowedHosts, AppConfig, Auth, BearerToken, BoxFuture, BundleConfig, EntraConfig,
+    RefreshConfig, Refresher, SigningKey, SkillSource, build_router, load_catalog,
 };
 
 const TOKEN: &str = "test-token-123";
@@ -47,6 +48,11 @@ async fn spawn_with(dir: &Path, auth: Auth, refresher: Option<Arc<Refresher>>) -
         AppConfig {
             auth,
             allowed_hosts: AllowedHosts::Loopback,
+            bundle: BundleConfig {
+                key: SigningKey::new("k".repeat(32)).unwrap(),
+                ttl_secs: NonZeroU64::new(300).unwrap(),
+                skills_root: dir.to_path_buf(),
+            },
         },
         refresher,
     )
