@@ -193,9 +193,12 @@ impl SkillServer {
     /// Stored text of the `SKILL.md` at `uri`.
     fn manifest_text(&self, uri: &str) -> Option<String> {
         let result = self.skills.read_resource(uri)?;
-        result.contents.into_iter().find_map(|item| match item {
-            ResourceContents::TextResourceContents { text, .. } => Some(text),
-            _ => None,
+        result.contents.into_iter().find_map(|item| {
+            if let ResourceContents::TextResourceContents { text, .. } = item {
+                Some(text)
+            } else {
+                None
+            }
         })
     }
 
