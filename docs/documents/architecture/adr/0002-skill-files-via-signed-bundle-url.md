@@ -25,15 +25,19 @@ Constraints from the user:
 
 ## Decision
 
-The server puts a short-lived signed download URL into `SKILL.md` when it serves it. The agent
-runs one fixed command that downloads and unpacks the skill.
+The server appends a fixed pointer to `SKILL.md`. The pointer names the resource
+`skill://<name>/.bundle`, which holds a short-lived signed download command. The agent reads it and
+runs it. The pointer is fixed because clients such as Claude Code check the size and digest of
+`SKILL.md` against `skills/get`; a per-read signed URL inside it makes the skill fail to load.
 
 ```mermaid
 sequenceDiagram
     participant A as Claude Code agent
     participant S as skills-server
     A->>S: POST /mcp resources/read skill://<name>/SKILL.md (Bearer token)
-    S-->>A: SKILL.md + appended block with signed URL
+    S-->>A: SKILL.md + fixed pointer
+    A->>S: POST /mcp resources/read skill://<name>/.bundle (Bearer token)
+    S-->>A: command with signed URL
     A->>S: GET /bundle/<name>?exp=<unix>&sig=<hmac> (no token)
     S-->>A: tar.gz with skills/<name>/...
     Note over A: files in .tmp-skills/skills/<name>/
@@ -42,7 +46,7 @@ sequenceDiagram
 - **Signed URL.** `sig` is HMAC-SHA256 over the skill name and `exp`, with the key
   `BUNDLE_SIGNING_KEY`. `exp` is the issue time plus `BUNDLE_URL_TTL_SECS` (default `300`).
   The 300 s leave time for the user to answer the permission prompt. An expired URL answers
-  `403`, and the agent reads `SKILL.md` again for a fresh one. Terraform generates the key, like the static bearer token. The server is stateless: any instance
+  `403`, and the agent reads `.bundle` again for a fresh one. Terraform generates the key, like the static bearer token. The server is stateless: any instance
   with the key can check any URL.
 - **Route.** `GET /bundle/<name>` is open: the signature replaces the bearer token. It checks the
   signature in constant time, then `exp`. It answers `403` for a bad or expired signature and
@@ -52,10 +56,11 @@ sequenceDiagram
   The catalog decides which skill and which files exist. Bytes and permission bits (`rwx`, no
   setuid) come from the files under the catalog root. The server forces no mode and adds no
   instruction about modes.
-- **Injected block.** `resources/read` of `skill://<name>/SKILL.md` returns the stored file plus an
-  appended block, only when the skill has files other than `SKILL.md`. The block tells the agent
-  to:
-  1. run the command below;
+- **Injected block.** `resources/read` of `skill://<name>/SKILL.md` returns the stored file plus a
+  fixed block, only when the skill has files other than `SKILL.md`. `skills/get`,
+  `resources/list` and directory reads report the size and digest of that text. The block tells
+  the agent to:
+  1. read `skill://<name>/.bundle` and run the command in it;
   2. resolve the skill's relative paths against `.tmp-skills/skills/<name>/`;
   3. add `.tmp-skills/` to the project `.gitignore` if it is not there.
 - **Command.** `curl` and `tar` exist on Linux, macOS and Windows 11. `--create-dirs` replaces a
@@ -100,10 +105,10 @@ sequenceDiagram
 - **Cons**: 10 s, 256 MB, no arbitrary runtimes; scripts often need the user's project.
 - **Why not**: does not fit Lambda or the use case; large security surface.
 
-### Alternative 6: Separate `skill://<name>/_install` resource instead of changing `SKILL.md`
-- **Pros**: `SKILL.md` keeps its stored bytes.
-- **Cons**: the agent must learn to read a second resource; one more round trip.
-- **Why not**: the user accepted the changed `SKILL.md`. It is the one text every client reads.
+### Alternative 6: Put the signed URL inside `SKILL.md`
+- **Pros**: one read, no second resource.
+- **Cons**: the text and its digest change on every read. Claude Code rejects the skill: "the content of its SKILL.md file does not match the size that the server listed".
+- **Why not**: tried first and failed with Claude Code. The signed command now lives in `skill://<name>/.bundle`.
 
 ### Alternative 7: Bind the signature to the skill content hash too
 - **Pros**: the download matches the `SKILL.md` the agent read.
@@ -121,8 +126,9 @@ sequenceDiagram
   <!-- TODO(owner): verify in Claude Code that these rules match the compound `&&` command (plan T10). -->
 
 ### Negative
-- `resources/read` of `SKILL.md` no longer returns the stored bytes. Clients that hash or cache
-  it see a different value on every read, because the URL changes.
+- `resources/read` of `SKILL.md` no longer returns the stored bytes for skills with files. The
+  server reports the size and digest of the changed text. The agent needs one more read for the
+  command.
 - New open route and a new secret. D4 in ARCHITECTURE needs an amendment.
 - New dependencies `hmac` and `sha2`. `subtle`, `flate2` and `tar` are already in use.
 - `AppConfig` has a new required field `bundle`. This breaks library users that build it by hand.

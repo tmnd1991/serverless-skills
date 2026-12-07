@@ -15,7 +15,7 @@ use std::{
 use flate2::read::GzDecoder;
 use hmac::{Hmac, KeyInit, Mac};
 use serde_json::{Value, json};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use skills_server::{
     AllowedHosts, AppConfig, Auth, BearerToken, BoxFuture, BundleConfig, RefreshConfig, Refresher,
     SigningKey, SkillSource, build_router, load_catalog,
@@ -50,19 +50,19 @@ async fn spawn(refresher: Option<Arc<Refresher>>) -> String {
     format!("http://{addr}")
 }
 
-/// `resources/read` with the bearer token, as a client behind a proxy sends it.
-async fn read(base: &str, uri: &str) -> String {
-    let body: Value = reqwest::Client::new()
+/// A JSON-RPC call with the bearer token, as a client behind a proxy sends it.
+async fn call(base: &str, method: &str, uri: &str) -> Value {
+    reqwest::Client::new()
         .post(format!("{base}/mcp"))
         .header("Accept", "application/json, text/event-stream")
         .header("MCP-Protocol-Version", PROTOCOL)
-        .header("Mcp-Method", "resources/read")
+        .header("Mcp-Method", method)
         .header("Mcp-Name", uri)
         .header("Host", "example.test")
         .header("X-Forwarded-Proto", "https")
         .bearer_auth(TOKEN)
         .json(&json!({
-            "jsonrpc": "2.0", "id": 1, "method": "resources/read",
+            "jsonrpc": "2.0", "id": 1, "method": method,
             "params": {
                 "uri": uri,
                 "_meta": {
@@ -77,7 +77,11 @@ async fn read(base: &str, uri: &str) -> String {
         .unwrap()
         .json()
         .await
-        .unwrap();
+        .unwrap()
+}
+
+async fn read(base: &str, uri: &str) -> String {
+    let body = call(base, "resources/read", uri).await;
     body["result"]["contents"][0]["text"]
         .as_str()
         .unwrap_or_else(|| panic!("no text in {body}"))
@@ -141,15 +145,24 @@ fn unpack(gz: &[u8]) -> Vec<Entry> {
 }
 
 #[tokio::test]
-async fn block_link_downloads_the_skill_with_modes() {
+async fn bundle_link_downloads_the_skill_with_modes() {
     let base = spawn(None).await;
     let text = read(&base, "skill://scripted/SKILL.md").await;
 
     let original = stored("scripted", "SKILL.md");
     assert!(text.starts_with(&original), "{text}");
-    assert!(text.contains("\"https://example.test/bundle/scripted?exp="));
-    assert!(text.contains("tar -xzf .tmp-skills/scripted.tgz -C .tmp-skills"));
-    assert!(text.contains(".tmp-skills/skills/scripted/"));
+    assert!(text.contains("`skill://scripted/.bundle`"));
+    assert!(
+        !text.contains("exp="),
+        "SKILL.md must not hold the signed link"
+    );
+    assert_eq!(text, read(&base, "skill://scripted/SKILL.md").await);
+
+    let command = read(&base, "skill://scripted/.bundle").await;
+    assert!(command.contains("\"https://example.test/bundle/scripted?exp="));
+    assert!(command.contains("tar -xzf .tmp-skills/scripted.tgz -C .tmp-skills"));
+    assert!(command.contains(".tmp-skills/skills/scripted/"));
+    let text = command;
 
     let resp = reqwest::get(signed_url(&text, &base)).await.unwrap();
     assert_eq!(resp.status(), 200);
@@ -279,4 +292,37 @@ async fn bundle_route_needs_no_token_and_does_not_refresh() {
         200
     );
     assert_eq!(source.calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn listed_size_and_digest_match_the_served_skill_md() {
+    let base = spawn(None).await;
+    for name in ["scripted", "single"] {
+        let uri = format!("skill://{name}/SKILL.md");
+        let served = read(&base, &uri).await;
+        let got = call(&base, "skills/get", &uri).await;
+        let entry = got["result"]["skill"]["resources"]
+            .as_array()
+            .unwrap_or_else(|| panic!("no resources in {got}"))
+            .iter()
+            .find(|f| f["uri"] == uri)
+            .unwrap()
+            .clone();
+        assert_eq!(entry["size"], served.len(), "{name}");
+        let digest: String = Sha256::digest(served.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(entry["digest"], format!("sha256:{digest}"), "{name}");
+
+        let listed = call(&base, "resources/read", &uri).await;
+        assert!(listed["result"].is_object());
+    }
+}
+
+#[tokio::test]
+async fn single_file_skill_has_no_bundle_resource() {
+    let base = spawn(None).await;
+    let body = call(&base, "resources/read", "skill://single/.bundle").await;
+    assert!(body["error"].is_object(), "{body}");
 }

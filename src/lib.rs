@@ -33,6 +33,7 @@ use rmcp::{
         ListSkillsResult, PaginatedRequestParams, ReadResourceDirectoryRequestParams,
         ReadResourceDirectoryResult, ReadResourceRequestParams, ReadResourceResponse,
         ReadResourceResult, Resource, ResourceContents, ServerCapabilities, ServerConfig, Skill,
+        SkillResource, SkillResources,
     },
     service::RequestContext,
     transport::streamable_http_server::{
@@ -122,6 +123,7 @@ impl ServerHandler for SkillServer {
         let mut dir = self.skills.read_resource_directory(&req.uri)?;
         // A skill directory may contain a nested (possibly hidden) skill.
         dir.resources.retain(|r| visible.allows_uri(&r.uri));
+        dir.resources.iter_mut().for_each(|r| self.fix_size(r));
         Ok(dir)
     }
 
@@ -136,6 +138,10 @@ impl ServerHandler for SkillServer {
             .resources()
             .into_iter()
             .filter(|r| visible.allows_uri(&r.uri))
+            .map(|mut r| {
+                self.fix_size(&mut r);
+                r
+            })
             .collect();
         Ok(ListResourcesResult::with_all_items(resources))
     }
@@ -148,13 +154,20 @@ impl ServerHandler for SkillServer {
         let visible = self.visible(&ctx)?;
         let mut content = visible
             .allows_uri(&req.uri)
-            .then(|| self.skills.read_resource(&req.uri))
+            .then(|| {
+                self.bundle_command(&ctx, &req.uri)
+                    .or_else(|| self.skills.read_resource(&req.uri))
+            })
             .flatten()
             .ok_or_else(|| ErrorData::resource_not_found(req.uri.clone(), None))?;
         // Reading a skill's SKILL.md is a use; reading its other files is not.
         if let Some(skill) = visible.skills.iter().find(|s| s.uri == req.uri) {
             log_use(&ctx, "resources/read", skill);
-            self.append_bundle_block(&ctx, &req.uri, &mut content);
+            if let Some(text) = self.augmented_manifest(&req.uri) {
+                content.contents = vec![
+                    ResourceContents::text(text, req.uri.clone()).with_mime_type("text/markdown"),
+                ];
+            }
         }
         Ok(content.into())
     }
@@ -167,36 +180,68 @@ impl SkillServer {
             Some(parts) => SkillFilter::from_parts(parts)?,
             None => None,
         };
-        Ok(Visible::new(self.skills.skills(), filter.as_ref()))
+        Ok(Visible::new(self.catalog_skills(), filter.as_ref()))
     }
 }
 
 impl SkillServer {
-    /// Append the download instructions to the text of a `SKILL.md` that has
-    /// other files. The signed link inside is why the text differs per read.
-    fn append_bundle_block(
+    /// The name of the skill whose `SKILL.md` is at `uri`.
+    fn manifest_name(uri: &str) -> Option<&str> {
+        uri.strip_prefix("skill://")?.strip_suffix("/SKILL.md")
+    }
+
+    /// Stored text of the `SKILL.md` at `uri`.
+    fn manifest_text(&self, uri: &str) -> Option<String> {
+        let result = self.skills.read_resource(uri)?;
+        result.contents.into_iter().find_map(|item| match item {
+            ResourceContents::TextResourceContents { text, .. } => Some(text),
+            _ => None,
+        })
+    }
+
+    /// The text served for the `SKILL.md` at `uri` when its skill has a
+    /// bundle, else `None` (the stored text is served as it is).
+    fn augmented_manifest(&self, uri: &str) -> Option<String> {
+        let name = Self::manifest_name(uri)?;
+        self.bundles.augment(name, &self.manifest_text(uri)?)
+    }
+
+    /// Catalog skills with the size and digest of every `SKILL.md` that
+    /// `augmented_manifest` changes, so they match what `resources/read` serves.
+    fn catalog_skills(&self) -> Vec<Skill> {
+        let mut skills = self.skills.skills();
+        for skill in &mut skills {
+            let Some(text) = self.augmented_manifest(&skill.uri) else {
+                continue;
+            };
+            if let SkillResources::Files(files) = &mut skill.resources {
+                for file in files.iter_mut().filter(|f| f.uri == skill.uri) {
+                    *file = SkillResource::from_bytes(skill.uri.clone(), text.as_bytes());
+                }
+            }
+        }
+        skills
+    }
+
+    /// Fix `resource.size` when it describes a `SKILL.md` that is augmented.
+    fn fix_size(&self, resource: &mut Resource) {
+        if let Some(text) = self.augmented_manifest(&resource.uri) {
+            resource.size = u64::try_from(text.len()).ok();
+        }
+    }
+
+    /// The `.bundle` resource: the download command with a fresh signed URL.
+    fn bundle_command(
         &self,
         ctx: &RequestContext<RoleServer>,
         uri: &str,
-        content: &mut ReadResourceResult,
-    ) {
-        let Some(name) = uri
-            .strip_prefix("skill://")
-            .and_then(|rest| rest.strip_suffix("/SKILL.md"))
-        else {
-            return;
-        };
-        let Some(parts) = ctx.extensions.get::<axum::http::request::Parts>() else {
-            return;
-        };
-        let Some(block) = self.bundles.skill_block(&base_url(&parts.headers), name) else {
-            return;
-        };
-        for item in &mut content.contents {
-            if let ResourceContents::TextResourceContents { text, .. } = item {
-                text.push_str(&block);
-            }
-        }
+    ) -> Option<ReadResourceResult> {
+        let name = uri.strip_prefix("skill://")?.strip_suffix("/.bundle")?;
+        let parts = ctx.extensions.get::<axum::http::request::Parts>()?;
+        let text = self.bundles.command_doc(&base_url(&parts.headers), name)?;
+        Some(ReadResourceResult::new(vec![
+            ResourceContents::text(text, uri).with_mime_type("text/markdown"),
+        ]))
     }
 }
 

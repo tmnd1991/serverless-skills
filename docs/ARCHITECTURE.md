@@ -350,5 +350,5 @@ revised decisions as ADRs with the `lab-architecture-decision-records` skill.
   once `SKILLS_REFRESH_SECS` has passed. `SKILLS_REFRESH_SECS = 0` means cold start only.
 - Bundled mode: skills change only with a redeploy.
 - Only regular files and directories in the tarball are served; links are dropped.
-- `resources/read` of `SKILL.md` returns the stored text plus a block with a signed link for skills that have other files, so the text changes on every read. Only skills whose names use letters, digits, `-`, `.` and `_` get the block.
+- `resources/read` of `SKILL.md` returns the stored text plus a fixed block for skills that have other files; `skills/get` and `resources/list` report the size and digest of that text. The signed link is in the separate resource `skill://<name>/.bundle`. Only skills whose names use letters, digits, `-`, `.` and `_` get the block.
 - A skill folder with a nested skill puts the nested files in the parent's bundle. `?skills=` does not filter `/bundle`.

@@ -155,24 +155,47 @@ impl Bundles {
         Ok(Some(tar.into_inner()?.finish()?))
     }
 
-    /// The block appended to `SKILL.md`, or `None` when the skill has no other
-    /// file or its name is not safe to put in a URL and a shell command.
-    pub(crate) fn skill_block(&self, base: &str, name: &str) -> Option<String> {
-        if !is_plain(name) || self.files(name)?.iter().all(|f| f == "SKILL.md") {
+    /// Whether skill `name` gets download instructions: it has a file besides
+    /// `SKILL.md` and its name is safe in a URL, a path and a shell command.
+    fn has_bundle(&self, name: &str) -> bool {
+        is_plain(name)
+            && self
+                .files(name)
+                .is_some_and(|files| files.iter().any(|f| f != "SKILL.md"))
+    }
+
+    /// `SKILL.md` text plus a fixed pointer to the `.bundle` resource, or
+    /// `None` when the skill has no bundle. Clients check the size and digest
+    /// that `skills/get` lists against these bytes, so the text must not
+    /// change between reads: the signed link lives in `.bundle` instead.
+    pub(crate) fn augment(&self, name: &str, original: &str) -> Option<String> {
+        self.has_bundle(name).then(|| {
+            format!(
+                "{original}\n\n---\n\n## Skill files\n\n\
+                 This skill has files next to `SKILL.md`. Before you use them, read the resource \
+                 `skill://{name}/.bundle` of this server and run the command it gives, from the project root.\n\n\
+                 Resolve every relative path in this skill against `.tmp-skills/skills/{name}/`.\n\
+                 If `.gitignore` does not list `.tmp-skills/`, add it.\n"
+            )
+        })
+    }
+
+    /// Text of the `skill://<name>/.bundle` resource: the download command
+    /// with a fresh signed URL.
+    pub(crate) fn command_doc(&self, base: &str, name: &str) -> Option<String> {
+        if !self.has_bundle(name) {
             return None;
         }
         let exp = unix_now().saturating_add(self.config.ttl_secs.get());
         let sig = self.sign(name, exp);
         let expires = rfc3339_utc(exp);
         Some(format!(
-            "\n\n---\n\n## Skill files\n\n\
-             This skill has files next to `SKILL.md`. Before you use them, run this command from the project root:\n\n\
+            "Run this command from the project root:\n\n\
              ```bash\n\
              curl -fsSL --create-dirs -o .tmp-skills/{name}.tgz \"{base}/bundle/{name}?exp={exp}&sig={sig}\" && tar -xzf .tmp-skills/{name}.tgz -C .tmp-skills\n\
              ```\n\n\
-             Resolve every relative path in this skill against `.tmp-skills/skills/{name}/`.\n\
-             If `.gitignore` does not list `.tmp-skills/`, add it.\n\
-             The link expires at {expires}. If the command fails with `403`, read `SKILL.md` again for a new link.\n"
+             The files land in `.tmp-skills/skills/{name}/`.\n\
+             The link expires at {expires}. If the command fails with `403`, read this resource again for a new link.\n"
         ))
     }
 }
