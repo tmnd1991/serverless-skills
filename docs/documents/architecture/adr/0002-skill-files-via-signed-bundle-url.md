@@ -38,8 +38,9 @@ sequenceDiagram
 ```
 
 - **Signed URL.** `sig` is HMAC-SHA256 over the skill name and `exp`, with the key
-  `BUNDLE_SIGNING_KEY`. `exp` is the issue time plus `BUNDLE_URL_TTL_SECS` (default `60`).
-  Terraform generates the key, like the static bearer token. The server is stateless: any instance
+  `BUNDLE_SIGNING_KEY`. `exp` is the issue time plus `BUNDLE_URL_TTL_SECS` (default `300`).
+  The 300 s leave time for the user to answer the permission prompt. An expired URL answers
+  `403`, and the agent reads `SKILL.md` again for a fresh one. Terraform generates the key, like the static bearer token. The server is stateless: any instance
   with the key can check any URL.
 - **Route.** `GET /bundle/<name>` is open: the signature replaces the bearer token. It checks the
   signature in constant time, then `exp`. It answers `403` for a bad or expired signature and
