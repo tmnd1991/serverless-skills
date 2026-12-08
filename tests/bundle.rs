@@ -1,5 +1,5 @@
-//! `GET /bundle/{name}` and the block appended to `SKILL.md`: the signed link
-//! the block carries downloads the skill without a bearer token.
+//! `GET /bundle/{name}`, the block appended to `SKILL.md` and the `bundle://<name>`
+//! resource it points to, whose signed link downloads the skill without a bearer token.
 
 use std::{
     io::Read,
@@ -96,9 +96,9 @@ fn stored(skill: &str, path: &str) -> String {
     std::fs::read_to_string(fixtures().join(skill).join(path)).unwrap()
 }
 
-/// The signed URL inside the block, with the public host swapped for `base`.
+/// The signed URL inside the `bundle://` text, with the public host swapped for `base`.
 fn signed_url(text: &str, base: &str) -> String {
-    let start = text.find("\"https://example.test").expect("URL in block") + 1;
+    let start = text.find("\"https://example.test").expect("URL in command") + 1;
     let len = text[start..].find('"').unwrap();
     text[start..start + len].replacen("https://example.test", base, 1)
 }
@@ -166,9 +166,8 @@ async fn bundle_link_downloads_the_skill_with_modes() {
     assert!(command.contains("\"https://example.test/bundle/scripted?exp="));
     assert!(command.contains("tar -xzf .tmp-skills/scripted.tgz -C .tmp-skills"));
     assert!(command.contains(".tmp-skills/skills/scripted/"));
-    let text = command;
 
-    let resp = reqwest::get(signed_url(&text, &base)).await.unwrap();
+    let resp = reqwest::get(signed_url(&command, &base)).await.unwrap();
     assert_eq!(resp.status(), 200);
     assert_eq!(resp.headers()["content-type"], "application/gzip");
     assert_eq!(resp.headers()["cache-control"], "no-store");
@@ -319,8 +318,14 @@ async fn listed_size_and_digest_match_the_served_skill_md() {
             .collect();
         assert_eq!(entry["digest"], format!("sha256:{digest}"), "{name}");
 
-        let listed = call(&base, "resources/read", &uri).await;
-        assert!(listed["result"].is_object());
+        let listed = call(&base, "resources/list", &uri).await;
+        let resource = listed["result"]["resources"]
+            .as_array()
+            .unwrap_or_else(|| panic!("no resources in {listed}"))
+            .iter()
+            .find(|r| r["uri"] == uri)
+            .unwrap();
+        assert_eq!(resource["size"], served.len(), "{name}");
     }
 }
 

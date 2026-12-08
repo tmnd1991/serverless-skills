@@ -21,7 +21,10 @@ use axum::{
 };
 use flate2::{Compression, write::GzEncoder};
 use hmac::{Hmac, KeyInit, Mac};
-use rmcp::handler::server::skill_catalog::SkillCatalog;
+use rmcp::{
+    handler::server::skill_catalog::SkillCatalog,
+    model::{Skill, SkillResources},
+};
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
 
@@ -90,15 +93,16 @@ impl Bundles {
         valid && now <= exp
     }
 
+    fn skill(&self, name: &str) -> Option<Skill> {
+        let found = self.catalog.get_skill(&format!("skill://{name}/SKILL.md"));
+        found.ok().map(|result| result.skill)
+    }
+
     /// Paths, relative to the skill folder, of every file of skill `name`.
-    /// `None` when the catalog has no such skill.
+    /// `None` when the catalog has no such skill. Walks the directories
+    /// because the URIs in `Skill::resources` are percent-encoded.
     fn files(&self, name: &str) -> Option<Vec<String>> {
-        let manifest = format!("skill://{name}/SKILL.md");
-        self.catalog
-            .skills()
-            .iter()
-            .any(|s| s.uri == manifest)
-            .then_some(())?;
+        self.skill(name)?;
         let mut files = Vec::new();
         let mut dirs = vec![Dir {
             uri: format!("skill://{name}"),
@@ -159,9 +163,10 @@ impl Bundles {
     /// `SKILL.md` and its name is safe in a URL, a path and a shell command.
     fn has_bundle(&self, name: &str) -> bool {
         is_plain(name)
-            && self
-                .files(name)
-                .is_some_and(|files| files.iter().any(|f| f != "SKILL.md"))
+            && self.skill(name).is_some_and(|skill| {
+                matches!(&skill.resources, SkillResources::Files(files)
+                    if files.iter().any(|f| f.uri != skill.uri))
+            })
     }
 
     /// `SKILL.md` text plus a fixed pointer to the `bundle://` resource, or
@@ -275,9 +280,12 @@ async fn download(
         return StatusCode::FORBIDDEN.into_response();
     }
     let skill = name.clone();
-    let built = tokio::task::spawn_blocking(move || bundles.archive(&skill)).await;
+    let built = tokio::task::spawn_blocking(move || bundles.archive(&skill))
+        .await
+        .context("bundle task")
+        .flatten();
     match built {
-        Ok(Ok(Some(body))) => {
+        Ok(Some(body)) => {
             tracing::info!(skill = %name, bytes = body.len(), "skill bundle served");
             (
                 [
@@ -288,13 +296,9 @@ async fn download(
             )
                 .into_response()
         }
-        Ok(Ok(None)) => StatusCode::NOT_FOUND.into_response(),
-        Ok(Err(e)) => {
-            tracing::warn!(skill = %name, error = %format!("{e:#}"), "skill bundle failed");
-            StatusCode::INTERNAL_SERVER_ERROR.into_response()
-        }
+        Ok(None) => StatusCode::NOT_FOUND.into_response(),
         Err(e) => {
-            tracing::warn!(skill = %name, error = %e, "skill bundle task failed");
+            tracing::warn!(skill = %name, error = %format!("{e:#}"), "skill bundle failed");
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
         }
     }

@@ -2,6 +2,10 @@
 
 ADR: [ADR-0002](../docs/documents/architecture/adr/0002-skill-files-via-signed-bundle-url.md)
 
+> **Superseded in part by ADR-0002:** the signed URL and command are in the resource
+> `bundle://<name>`, not in `SKILL.md`, which gets only a fixed pointer. This replaces the Goal,
+> "Injected block" and AC-5 below.
+
 ## Goal
 
 Make skills that ship scripts and other files usable from Claude Code. When the server serves

@@ -147,10 +147,12 @@ Lambda runs.
 | Module | Responsibility | Boundaries |
 |---|---|---|
 | `src/main.rs` | Reads env vars, builds `Auth` (fails on no mechanism or a partial `ENTRA_*` set), derives the Entra URLs from `ENTRA_TENANT_ID`, picks bundled or S3 mode, loads the catalog once, serves on `0.0.0.0:$PORT`, handles SIGTERM/Ctrl-C. | The only place that reads env vars, except AWS region and credentials, which `S3Source::new` resolves through `aws_config`. No request logic. |
-| `src/lib.rs` | `SkillServer` (rmcp `ServerHandler`), `build_router` (routes, transport config, middleware), `Refresher` (request-driven S3 refresh), `AllowedHosts`, `AppConfig` (`auth: Auth`, `allowed_hosts`), `GIT_SHA`. Re-exports `Auth`, `BearerToken`, `BoxFuture`, `EntraConfig`, `S3Source` and `SkillSource`. | Owns the HTTP and MCP contract. Depends on `auth`, `entra`, `filter`, `oauth` and `source`, which are private modules. |
+| `src/lib.rs` | `SkillServer` (rmcp `ServerHandler`), `build_router` (routes, transport config, middleware), `Refresher` (request-driven S3 refresh), `AllowedHosts`, `AppConfig` (`auth: Auth`, `allowed_hosts`, `bundle: BundleConfig`), `GIT_SHA`. Re-exports `Auth`, `BearerToken`, `BoxFuture`, `BundleConfig`, `EntraConfig`, `S3Source`, `SigningKey` and `SkillSource`. | Owns the HTTP and MCP contract. Depends on `auth`, `bundle`, `entra`, `filter`, `http`, `oauth` and `source`, which are private modules. |
 | `src/auth.rs` | `BearerToken` newtype (non-empty, `Debug` prints `[REDACTED]`), the `Auth` enum (`Static`, `Entra`, `Both`) and the `require_auth` middleware: static token first (constant-time compare), then Entra. Maps outcomes to `401`, `403` and `503`. | Knows nothing about MCP or skills. |
 | `src/entra.rs` | `EntraConfig` (`issuer`, `jwks_url`, `authorize_url`, `token_url`, `client_id`, `required_role`, `scope`) and token validation: RS256 only, exact `iss` and `aud`, `exp`/`nbf` with 60 s leeway, required role in `roles`. JWKS cache with lazy fetch and rate-limited refetch. | Takes URLs, not a tenant ID (`main.rs` derives them). Knows nothing about MCP. |
-| `src/oauth.rs` | Open routes, mounted only with Entra: Protected Resource Metadata (RFC 9728), authorization-server metadata, `/oauth/authorize` redirect and `/oauth/token` forwarding, both without `resource`. Builds `<base>` from `X-Forwarded-Proto` (default `http`) and `Host`. | Stateless: stores nothing, logs only the token response status. |
+| `src/oauth.rs` | Open routes, mounted only with Entra: Protected Resource Metadata (RFC 9728), authorization-server metadata, `/oauth/authorize` redirect and `/oauth/token` forwarding, both without `resource`. | Stateless: stores nothing, logs only the token response status. |
+| `src/bundle.rs` | `SigningKey` and `BundleConfig`, URL signing and checking, the open `/bundle/{name}` route and its `tar.gz`, the block appended to `SKILL.md` and the text of `bundle://<name>`. | Reads file bytes and permission bits from `skills_root`; the catalog decides which files exist. |
+| `src/http.rs` | `base_url`: builds `<base>` from `X-Forwarded-Proto` (default `http`) and `Host`. | Shared by `lib.rs` and `oauth.rs`. |
 | `src/filter.rs` | `SkillFilter` parses `?skills=` globs (`!` excludes). `Visible` decides which skills and URIs a request may see. Invalid pattern → `-32602`. | Pure logic, no I/O. Narrows visibility only; it is not access control. |
 | `src/source.rs` | `SkillSource` trait and `S3Source`. Downloads the tarball and unpacks it safely into a staging dir, then swaps it in for the root. | Extension point for new skill sources: implement `SkillSource` (`root`, `fetch(etag)`). Knows nothing about MCP. |
 | `tests/http.rs` | Starts the real router on a random port. Checks open routes, static and Entra auth against a fake Entra server (JWKS and token endpoint), the OAuth routes, `skills/list`, `resources/read` and the filter. Signs tokens with the test-only keys in `tests/fixtures/entra/`. | Uses the public library API only. |
@@ -180,7 +182,7 @@ flowchart TD
 Invariants:
 
 - The catalog (`rmcp::SkillCatalog`) is an in-memory snapshot of every file's bytes. A reload
-  swaps the whole snapshot. Requests never read skill files from disk.
+  swaps the whole snapshot. Only `GET /bundle/{name}` reads skill files from disk.
 - A skill's `name` frontmatter must equal its folder name, otherwise rmcp rejects the skill.
 - The transport is stateless: `NeverSessionManager`, `json_response = true`, no SSE keep-alive.
 - At most one refresh runs at a time. Its start time is stamped before it runs, so a failing
@@ -321,7 +323,7 @@ revised decisions as ADRs with the `lab-architecture-decision-records` skill.
 | D7 | Per-client `?skills=` glob filter | Accepted | Lets each project choose its skills from one endpoint (PR #2). Not access control. |
 | D8 | Nix-based build (`shell.nix`) | Accepted | Pinned cross-compile toolchain (cargo-lambda, Zig, rustup) for arm64 (commit `76abbe1`). |
 | D9 | `MCP_ALLOWED_HOSTS = *` by default on Lambda | Accepted | The Function URL host is known only after the function exists; the token is the access control. |
-| D10 | Skill files reach the client through a signed bundle URL appended to `SKILL.md` | Accepted | No client writes MCP resources to disk and the shell holds no token: [ADR 0002](documents/architecture/adr/0002-skill-files-via-signed-bundle-url.md). |
+| D10 | Skill files reach the client through a signed bundle URL served from `bundle://<name>`; `SKILL.md` gets a fixed pointer to it | Accepted | No client writes MCP resources to disk and the shell holds no token: [ADR 0002](documents/architecture/adr/0002-skill-files-via-signed-bundle-url.md). |
 
 # 8. Risks and Technical Debt
 

@@ -90,7 +90,9 @@ impl ServerHandler for SkillServer {
         _req: Option<PaginatedRequestParams>,
         ctx: RequestContext<RoleServer>,
     ) -> Result<ListSkillsResult, ErrorData> {
-        Ok(ListSkillsResult::with_all_items(self.visible(&ctx)?.skills))
+        let mut skills = self.visible(&ctx)?.skills;
+        skills.iter_mut().for_each(|s| self.fix_manifest(s));
+        Ok(ListSkillsResult::with_all_items(skills))
     }
 
     async fn get_skill(
@@ -98,13 +100,14 @@ impl ServerHandler for SkillServer {
         req: GetSkillRequestParams,
         ctx: RequestContext<RoleServer>,
     ) -> Result<GetSkillResult, ErrorData> {
-        let skill = self
+        let mut skill = self
             .visible(&ctx)?
             .skills
             .into_iter()
             .find(|s| s.uri == req.uri)
             .ok_or_else(|| ErrorData::invalid_params(format!("unknown skill {}", req.uri), None))?;
         log_use(&ctx, "skills/get", &skill);
+        self.fix_manifest(&mut skill);
         Ok(GetSkillResult::new(skill))
     }
 
@@ -180,11 +183,9 @@ impl SkillServer {
             Some(parts) => SkillFilter::from_parts(parts)?,
             None => None,
         };
-        Ok(Visible::new(self.catalog_skills(), filter.as_ref()))
+        Ok(Visible::new(self.skills.skills(), filter.as_ref()))
     }
-}
 
-impl SkillServer {
     /// The name of the skill whose `SKILL.md` is at `uri`.
     fn manifest_name(uri: &str) -> Option<&str> {
         uri.strip_prefix("skill://")?.strip_suffix("/SKILL.md")
@@ -209,21 +210,15 @@ impl SkillServer {
         self.bundles.augment(name, &self.manifest_text(uri)?)
     }
 
-    /// Catalog skills with the size and digest of every `SKILL.md` that
-    /// `augmented_manifest` changes, so they match what `resources/read` serves.
-    fn catalog_skills(&self) -> Vec<Skill> {
-        let mut skills = self.skills.skills();
-        for skill in &mut skills {
-            let Some(text) = self.augmented_manifest(&skill.uri) else {
-                continue;
-            };
-            if let SkillResources::Files(files) = &mut skill.resources {
-                for file in files.iter_mut().filter(|f| f.uri == skill.uri) {
-                    *file = SkillResource::from_bytes(skill.uri.clone(), text.as_bytes());
-                }
-            }
+    /// Fix the size and digest of the skill's `SKILL.md` when it is augmented,
+    /// so they match what `resources/read` serves.
+    fn fix_manifest(&self, skill: &mut Skill) {
+        if let SkillResources::Files(files) = &mut skill.resources
+            && let Some(file) = files.iter_mut().find(|f| f.uri == skill.uri)
+            && let Some(text) = self.augmented_manifest(&skill.uri)
+        {
+            *file = SkillResource::from_bytes(skill.uri.clone(), text.as_bytes());
         }
-        skills
     }
 
     /// Fix `resource.size` when it describes a `SKILL.md` that is augmented.

@@ -1,4 +1,4 @@
-# ADR-0002: Materialize skill files locally through a signed bundle URL in `SKILL.md`
+# ADR-0002: Materialize skill files locally through a signed bundle URL
 
 **Date**: 2026-12-07
 **Status**: accepted

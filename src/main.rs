@@ -33,9 +33,11 @@ async fn main() -> anyhow::Result<()> {
     // Loaded once, outside the per-request factory: warm invocations reuse it.
     let (skills, refresher) = match s3_uri {
         Some(uri) => {
-            let fetch_timeout = Duration::from_secs(env_u64("SKILLS_FETCH_TIMEOUT_SECS", 5)?);
-            let refresh_secs = env_u64("SKILLS_REFRESH_SECS", 60)?;
-            let refresh_wait = Duration::from_millis(env_u64("SKILLS_REFRESH_WAIT_MS", 300)?);
+            let fetch_timeout =
+                Duration::from_secs(env_u64(env_nonempty, "SKILLS_FETCH_TIMEOUT_SECS", 5)?);
+            let refresh_secs = env_u64(env_nonempty, "SKILLS_REFRESH_SECS", 60)?;
+            let refresh_wait =
+                Duration::from_millis(env_u64(env_nonempty, "SKILLS_REFRESH_WAIT_MS", 300)?);
             let source = S3Source::new(&uri, skills_root.clone(), fetch_timeout).await?;
             let etag = source
                 .fetch(None)
@@ -99,12 +101,7 @@ fn bundle_from_env(
 ) -> anyhow::Result<BundleConfig> {
     let key = var("BUNDLE_SIGNING_KEY").context("BUNDLE_SIGNING_KEY must be set")?;
     let key = SigningKey::new(key).context("BUNDLE_SIGNING_KEY is invalid")?;
-    let ttl_secs = match var("BUNDLE_URL_TTL_SECS") {
-        None => DEFAULT_BUNDLE_URL_TTL_SECS,
-        Some(v) => v.trim().parse().with_context(|| {
-            format!("BUNDLE_URL_TTL_SECS must be a positive integer, got {v:?}")
-        })?,
-    };
+    let ttl_secs = env_u64(var, "BUNDLE_URL_TTL_SECS", DEFAULT_BUNDLE_URL_TTL_SECS)?;
     let ttl_secs = NonZeroU64::new(ttl_secs).context("BUNDLE_URL_TTL_SECS must be above 0")?;
     Ok(BundleConfig {
         key,
@@ -172,8 +169,8 @@ fn env_nonempty(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.trim().is_empty())
 }
 
-fn env_u64(name: &str, default: u64) -> anyhow::Result<u64> {
-    env_nonempty(name).map_or(Ok(default), |v| {
+fn env_u64(var: impl Fn(&str) -> Option<String>, name: &str, default: u64) -> anyhow::Result<u64> {
+    var(name).map_or(Ok(default), |v| {
         v.trim()
             .parse()
             .with_context(|| format!("{name} must be an integer, got {v:?}"))
