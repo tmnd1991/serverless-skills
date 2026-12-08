@@ -20,6 +20,7 @@ Client ──HTTPS──▶ Function URL (auth NONE, BUFFERED)
                                             ├─ GET  /healthz   open
                                             ├─ GET  /version   open (git SHA of the build)
                                             ├─ POST /mcp       Bearer token (static or Entra) → rmcp StreamableHttpService (JSON)
+                                            ├─ GET  /bundle/{name}   open, needs a signed URL
                                             └─ /.well-known/oauth-*, /oauth/*   open, only with Entra configured
 ```
 
@@ -32,10 +33,14 @@ Client ──HTTPS──▶ Function URL (auth NONE, BUFFERED)
 | `src/auth.rs` | `BearerToken` (redacted in logs), `Auth` (static, Entra or both) and the `require_auth` middleware on `/mcp` |
 | `src/entra.rs` | `EntraConfig` and Entra ID access-token validation against keys fetched lazily from the JWKS URL |
 | `src/oauth.rs` | OAuth discovery metadata and the stateless authorize/token pass-through to Entra |
+| `src/bundle.rs` | Signed `/bundle/{name}` URLs, the skill `tar.gz`, and the text that points the agent to them |
+| `src/http.rs` | `base_url`: the public URL of the server, from the request headers |
 | `src/source.rs` | `S3Source`: downloads `skills.tar.gz` and unpacks it safely under `/tmp` |
 | `src/main.rs` | Reads env vars, loads the catalog once, serves on `0.0.0.0:$PORT` |
 | `tests/http.rs` | Integration test: random port, checks auth (static and Entra against a fake Entra server), `skills/list` and `resources/read` |
+| `tests/bundle.rs` | Integration test of the signed bundle download and the `SKILL.md` block |
 | `tests/usage_log.rs` | Integration test of the `skill used` log line, in its own binary so no other test hits the callsite |
+| `tests/fixtures/skills/` | Test-only skills, with and without extra files |
 | `tests/fixtures/entra/` | Test-only RSA keys (PEM and JWK) to sign and verify Entra tokens in tests |
 | `skills/` | Skills to serve (sample: `hello`) |
 | `scripts/build.sh` | `cargo lambda build --release --arm64` → `dist/` (`bootstrap`, and `skills/` unless `--no-skills`) |
@@ -252,6 +257,9 @@ for `BUNDLE_URL_TTL_SECS` seconds and for one skill. After that the route answer
 reads `bundle://<name>` again for a new link. The archive keeps the permission bits of the files in the
 skills folder. Re-extracting overwrites files but does not delete files removed from the skill.
 
+Only skills directly under the skills root get a link. A skill in a subfolder
+(`skills/<group>/<name>/`) does not.
+
 To avoid a permission prompt for every skill, allow the command once in `.claude/settings.json`:
 
 ```json
@@ -264,6 +272,9 @@ To avoid a permission prompt for every skill, allow the command once in `.claude
   }
 }
 ```
+
+The `curl` rule does not limit the host or the other arguments. It lets the agent call any URL
+without a prompt. Skip it if the agent handles untrusted content.
 
 <!-- TODO(owner): verify in Claude Code that these rules match the compound `&&` command (plan T10). -->
 
@@ -443,7 +454,7 @@ filter fields.message = "skill used"
 
 ### State
 
-State is in S3 and contains the token: `skills-server/terraform.tfstate`, encrypted and locked.
+State is in S3 and contains the token and the bundle signing key: `skills-server/terraform.tfstate`, encrypted and locked.
 This module does not manage the bucket. Before the first `terraform init`, create a private,
 versioned bucket, restrict read access to it, and copy `terraform/s3.tfbackend.example` to
 `terraform/s3.tfbackend` with its name and region. Git ignores `s3.tfbackend`. Commit

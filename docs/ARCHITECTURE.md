@@ -329,7 +329,7 @@ revised decisions as ADRs with the `lab-architecture-decision-records` skill.
 
 | ID | Type | Description | Severity | Mitigation |
 |---|---|---|---|---|
-| R1 | Risk | The Terraform state is in S3 and holds the bearer token in clear text: whoever reads the state bucket has the token. Lost state also loses the deployment's tracking. | <!-- TODO(owner) --> | The state bucket is private, encrypted and versioned, and the backend locks the state. |
+| R1 | Risk | The Terraform state is in S3 and holds the bearer token and the bundle signing key in clear text: whoever reads the state bucket has both. Lost state also loses the deployment's tracking. | <!-- TODO(owner) --> | The state bucket is private, encrypted and versioned, and the backend locks the state. |
 | R2 | Risk | The static token is shared by all its clients. It has no per-client identity, revocation or audit. A leak exposes every skill until rotation. Terraform always sets it, also with Entra configured. | <!-- TODO(owner) --> | Use Entra ID for per-user identity and role-based revocation (README § Entra ID). Rotate the static token with `-replace=random_password.bearer`. |
 | R3 | Risk | Terraform sets `MCP_ALLOWED_HOSTS` to `*` by default, which disables the rmcp DNS-rebinding check. | <!-- TODO(owner) --> | Pin `allowed_hosts` to the Function URL host after the first apply (README § Host allowlist). |
 | R4 | Risk | S3 mode: cold starts fail until the tarball is published, and whenever S3 is unreachable at cold start. | <!-- TODO(owner) --> | Publish the tarball right after the first apply. |
@@ -338,6 +338,8 @@ revised decisions as ADRs with the `lab-architecture-decision-records` skill.
 | R8 | Risk | The whole skill tree is held in memory on a 256 MB function. A large skill set raises memory use. | <!-- TODO(owner) --> | rmcp skips skills over its per-skill file/byte limits; raise `memory_size` if needed. |
 | R9 | Risk | The Entra login depends on current Claude Code and Entra behaviour, verified with Claude Code 2.1.332 (docs/facts/claude-code/, docs/facts/entra-id/). A client that starts to check the metadata `issuer` against the token `iss`, or other changes, can break the pass-through. | <!-- TODO(owner) --> | Behaviour pinned in KB facts with the Claude Code version. The static token keeps working. |
 | R10 | Risk | A leaked bundle URL downloads one skill until `exp`. A compromised skills source can now ship scripts that the agent runs, not only text. Every deployment needs `BUNDLE_SIGNING_KEY`, or it does not start. | <!-- TODO(owner) --> | Short TTL, one skill per URL, read-only route. The bucket is private and versioned; Claude Code asks before running scripts unless the user allows them. |
+| R11 | Risk | S3 mode: `/bundle` never refreshes the catalog, and each warm instance has its own. After a publish, a link from an updated instance can reach an old one, which answers `404` for a new skill or sends the old files of an updated skill. | <!-- TODO(owner) --> | Accepted: skills change about once a day. An `/mcp` request that refreshes the old instance, or its replacement, ends the mismatch. Revisit if publishes become frequent. |
+| R12 | Risk | S3 mode: `/bundle` takes the file list from the catalog and the bytes from disk, and a refresh replaces the files before it reloads the catalog. A download in that window can answer `500` or mix two versions of a skill. If the reload fails, the mismatch lasts until a later refresh succeeds. | <!-- TODO(owner) --> | Accepted: skills change about once a day, so the window is rare. Download again after the refresh. |
 
 ## 8.1 Limitations
 
@@ -352,5 +354,5 @@ revised decisions as ADRs with the `lab-architecture-decision-records` skill.
   once `SKILLS_REFRESH_SECS` has passed. `SKILLS_REFRESH_SECS = 0` means cold start only.
 - Bundled mode: skills change only with a redeploy.
 - Only regular files and directories in the tarball are served; links are dropped.
-- `resources/read` of `SKILL.md` returns the stored text plus a fixed block for skills that have other files; `skills/get` and `resources/list` report the size and digest of that text. The signed link is in the separate resource `bundle://<name>`. Only skills whose names use letters, digits, `-`, `.` and `_` get the block.
+- `resources/read` of `SKILL.md` returns the stored text plus a fixed block for skills that have other files; `skills/get` and `resources/list` report the size and digest of that text. The signed link is in the separate resource `bundle://<name>`. Only skills directly under the skills root whose names use letters, digits, `-`, `.` and `_` get the block.
 - A skill folder with a nested skill puts the nested files in the parent's bundle. `?skills=` hides `bundle://<name>` of filtered skills. It does not filter the `/bundle` HTTP route.

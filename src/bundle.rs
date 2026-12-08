@@ -99,8 +99,10 @@ impl Bundles {
     }
 
     /// Paths, relative to the skill folder, of every file of skill `name`.
-    /// `None` when the catalog has no such skill. Walks the directories
-    /// because the URIs in `Skill::resources` are percent-encoded.
+    /// `None` when the catalog has no such skill, or a reload drops one of its
+    /// directories during the walk: a partial archive must not look complete.
+    /// Walks the directories because the URIs in `Skill::resources` are
+    /// percent-encoded.
     fn files(&self, name: &str) -> Option<Vec<String>> {
         self.skill(name)?;
         let mut files = Vec::new();
@@ -109,9 +111,7 @@ impl Bundles {
             path: String::new(),
         }];
         while let Some(dir) = dirs.pop() {
-            let Ok(listing) = self.catalog.read_resource_directory(&dir.uri) else {
-                continue;
-            };
+            let listing = self.catalog.read_resource_directory(&dir.uri).ok()?;
             for child in listing.resources {
                 let path = if dir.path.is_empty() {
                     child.name.clone()
