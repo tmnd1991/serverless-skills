@@ -241,7 +241,7 @@ to disk, so the server hands the agent a download link:
 
 1. The agent reads `skill://<name>/SKILL.md` through `/mcp`, with its usual login.
 2. If the skill has other files, the server appends a fixed block to the text. It tells the agent
-   to read `skill://<name>/.bundle`. That resource holds one `curl` and `tar` command with a
+   to read `bundle://<name>`. That resource holds one `curl` and `tar` command with a
    signed URL, `GET /bundle/<name>?exp=<unix>&sig=<hmac>`. The `SKILL.md` text stays the same on
    every read, because clients check its size and digest against `skills/get`.
 3. The agent runs the command. The files land in `.tmp-skills/skills/<name>/` in the project. The
@@ -249,7 +249,7 @@ to disk, so the server hands the agent a download link:
 
 The URL carries its own signature, so the download needs no token and no second login. It is valid
 for `BUNDLE_URL_TTL_SECS` seconds and for one skill. After that the route answers `403`; the agent
-reads `.bundle` again for a new link. The archive keeps the permission bits of the files in the
+reads `bundle://<name>` again for a new link. The archive keeps the permission bits of the files in the
 skills folder. Re-extracting overwrites files but does not delete files removed from the skill.
 
 To avoid a permission prompt for every skill, allow the command once in `.claude/settings.json`:

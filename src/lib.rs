@@ -152,14 +152,14 @@ impl ServerHandler for SkillServer {
         ctx: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
         let visible = self.visible(&ctx)?;
-        let mut content = visible
-            .allows_uri(&req.uri)
-            .then(|| {
-                self.bundle_command(&ctx, &req.uri)
-                    .or_else(|| self.skills.read_resource(&req.uri))
-            })
-            .flatten()
-            .ok_or_else(|| ErrorData::resource_not_found(req.uri.clone(), None))?;
+        let mut content = match req.uri.strip_prefix("bundle://") {
+            Some(name) => self.bundle_command(&ctx, &visible, name),
+            None => visible
+                .allows_uri(&req.uri)
+                .then(|| self.skills.read_resource(&req.uri))
+                .flatten(),
+        }
+        .ok_or_else(|| ErrorData::resource_not_found(req.uri.clone(), None))?;
         // Reading a skill's SKILL.md is a use; reading its other files is not.
         if let Some(skill) = visible.skills.iter().find(|s| s.uri == req.uri) {
             log_use(&ctx, "resources/read", skill);
@@ -233,17 +233,23 @@ impl SkillServer {
         }
     }
 
-    /// The `.bundle` resource: the download command with a fresh signed URL.
+    /// The `bundle://<name>` resource: the download command with a fresh signed
+    /// URL. It is outside `skill://<name>/`, because clients read only listed
+    /// files there, and a fresh URL cannot match a listed digest.
     fn bundle_command(
         &self,
         ctx: &RequestContext<RoleServer>,
-        uri: &str,
+        visible: &Visible,
+        name: &str,
     ) -> Option<ReadResourceResult> {
-        let name = uri.strip_prefix("skill://")?.strip_suffix("/.bundle")?;
+        if !visible.allows_uri(&format!("skill://{name}")) {
+            return None;
+        }
         let parts = ctx.extensions.get::<axum::http::request::Parts>()?;
         let text = self.bundles.command_doc(&base_url(&parts.headers), name)?;
         Some(ReadResourceResult::new(vec![
-            ResourceContents::text(text, uri).with_mime_type("text/markdown"),
+            ResourceContents::text(text, format!("bundle://{name}"))
+                .with_mime_type("text/markdown"),
         ]))
     }
 }

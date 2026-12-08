@@ -26,7 +26,7 @@ Constraints from the user:
 ## Decision
 
 The server appends a fixed pointer to `SKILL.md`. The pointer names the resource
-`skill://<name>/.bundle`, which holds a short-lived signed download command. The agent reads it and
+`bundle://<name>`, which holds a short-lived signed download command. The agent reads it and
 runs it. The pointer is fixed because clients such as Claude Code check the size and digest of
 `SKILL.md` against `skills/get`; a per-read signed URL inside it makes the skill fail to load.
 
@@ -36,7 +36,7 @@ sequenceDiagram
     participant S as skills-server
     A->>S: POST /mcp resources/read skill://<name>/SKILL.md (Bearer token)
     S-->>A: SKILL.md + fixed pointer
-    A->>S: POST /mcp resources/read skill://<name>/.bundle (Bearer token)
+    A->>S: POST /mcp resources/read bundle://<name> (Bearer token)
     S-->>A: command with signed URL
     A->>S: GET /bundle/<name>?exp=<unix>&sig=<hmac> (no token)
     S-->>A: tar.gz with skills/<name>/...
@@ -46,12 +46,12 @@ sequenceDiagram
 - **Signed URL.** `sig` is HMAC-SHA256 over the skill name and `exp`, with the key
   `BUNDLE_SIGNING_KEY`. `exp` is the issue time plus `BUNDLE_URL_TTL_SECS` (default `300`).
   The 300 s leave time for the user to answer the permission prompt. An expired URL answers
-  `403`, and the agent reads `.bundle` again for a fresh one. Terraform generates the key, like the static bearer token. The server is stateless: any instance
+  `403`, and the agent reads `bundle://<name>` again for a fresh one. Terraform generates the key, like the static bearer token. The server is stateless: any instance
   with the key can check any URL.
 - **Route.** `GET /bundle/<name>` is open: the signature replaces the bearer token. It checks the
   signature in constant time, then `exp`. It answers `403` for a bad or expired signature and
   `404` for an unknown skill. It ignores `?skills=`: the server signs only URLs for skills the
-  request could see.
+  request could see. `?skills=` hides `bundle://<name>` of filtered skills.
 - **Archive.** `tar.gz` of the skill folder, entries under `skills/<name>/`, regular files only.
   The catalog decides which skill and which files exist. Bytes and permission bits (`rwx`, no
   setuid) come from the files under the catalog root. The server forces no mode and adds no
@@ -60,7 +60,7 @@ sequenceDiagram
   fixed block, only when the skill has files other than `SKILL.md`. `skills/get`,
   `resources/list` and directory reads report the size and digest of that text. The block tells
   the agent to:
-  1. read `skill://<name>/.bundle` and run the command in it;
+  1. read `bundle://<name>` and run the command in it;
   2. resolve the skill's relative paths against `.tmp-skills/skills/<name>/`;
   3. add `.tmp-skills/` to the project `.gitignore` if it is not there.
 - **Command.** `curl` and `tar` exist on Linux, macOS and Windows 11. `--create-dirs` replaces a
@@ -108,13 +108,18 @@ sequenceDiagram
 ### Alternative 6: Put the signed URL inside `SKILL.md`
 - **Pros**: one read, no second resource.
 - **Cons**: the text and its digest change on every read. Claude Code rejects the skill: "the content of its SKILL.md file does not match the size that the server listed".
-- **Why not**: tried first and failed with Claude Code. The signed command now lives in `skill://<name>/.bundle`.
+- **Why not**: tried first and failed with Claude Code. The signed command moved to a second resource (see Alternative 8).
 
 ### Alternative 7: Bind the signature to the skill content hash too
 - **Pros**: the download matches the `SKILL.md` the agent read.
 - **Cons**: an S3 refresh between read and download makes the URL fail; every read hashes the
   skill tree.
 - **Why not**: the TTL is short, so a mismatch is rare.
+
+### Alternative 8: Serve the command as `skill://<name>/.bundle`
+- **Pros**: the command stays under the skill's own URI.
+- **Cons**: with a skill loaded, Claude Code (verified in 2.1.337) reads under `skill://<name>/` only the files in the skill's `resources`. It rejects others: "This file was not used, because its address does not name a file of this skill." `.bundle` cannot be listed: the signed URL changes on each read, so it has no stable size or digest.
+- **Why not**: tried and failed. The command now lives in `bundle://<name>`, with no backward compatibility.
 
 ## Consequences
 

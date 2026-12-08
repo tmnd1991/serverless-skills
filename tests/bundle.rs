@@ -52,8 +52,12 @@ async fn spawn(refresher: Option<Arc<Refresher>>) -> String {
 
 /// A JSON-RPC call with the bearer token, as a client behind a proxy sends it.
 async fn call(base: &str, method: &str, uri: &str) -> Value {
+    call_at(&format!("{base}/mcp"), method, uri).await
+}
+
+async fn call_at(endpoint: &str, method: &str, uri: &str) -> Value {
     reqwest::Client::new()
-        .post(format!("{base}/mcp"))
+        .post(endpoint)
         .header("Accept", "application/json, text/event-stream")
         .header("MCP-Protocol-Version", PROTOCOL)
         .header("Mcp-Method", method)
@@ -151,14 +155,14 @@ async fn bundle_link_downloads_the_skill_with_modes() {
 
     let original = stored("scripted", "SKILL.md");
     assert!(text.starts_with(&original), "{text}");
-    assert!(text.contains("`skill://scripted/.bundle`"));
+    assert!(text.contains("`bundle://scripted`"));
     assert!(
         !text.contains("exp="),
         "SKILL.md must not hold the signed link"
     );
     assert_eq!(text, read(&base, "skill://scripted/SKILL.md").await);
 
-    let command = read(&base, "skill://scripted/.bundle").await;
+    let command = read(&base, "bundle://scripted").await;
     assert!(command.contains("\"https://example.test/bundle/scripted?exp="));
     assert!(command.contains("tar -xzf .tmp-skills/scripted.tgz -C .tmp-skills"));
     assert!(command.contains(".tmp-skills/skills/scripted/"));
@@ -323,6 +327,14 @@ async fn listed_size_and_digest_match_the_served_skill_md() {
 #[tokio::test]
 async fn single_file_skill_has_no_bundle_resource() {
     let base = spawn(None).await;
-    let body = call(&base, "resources/read", "skill://single/.bundle").await;
+    let body = call(&base, "resources/read", "bundle://single").await;
+    assert!(body["error"].is_object(), "{body}");
+}
+
+#[tokio::test]
+async fn skills_filter_hides_the_bundle_resource() {
+    let base = spawn(None).await;
+    let endpoint = format!("{base}/mcp?skills=single");
+    let body = call_at(&endpoint, "resources/read", "bundle://scripted").await;
     assert!(body["error"].is_object(), "{body}");
 }

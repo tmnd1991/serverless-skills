@@ -164,23 +164,23 @@ impl Bundles {
                 .is_some_and(|files| files.iter().any(|f| f != "SKILL.md"))
     }
 
-    /// `SKILL.md` text plus a fixed pointer to the `.bundle` resource, or
+    /// `SKILL.md` text plus a fixed pointer to the `bundle://` resource, or
     /// `None` when the skill has no bundle. Clients check the size and digest
     /// that `skills/get` lists against these bytes, so the text must not
-    /// change between reads: the signed link lives in `.bundle` instead.
+    /// change between reads: the signed link lives in that resource instead.
     pub(crate) fn augment(&self, name: &str, original: &str) -> Option<String> {
         self.has_bundle(name).then(|| {
             format!(
                 "{original}\n\n---\n\n## Skill files\n\n\
                  This skill has files next to `SKILL.md`. Before you use them, read the resource \
-                 `skill://{name}/.bundle` of this server and run the command it gives, from the project root.\n\n\
+                 `bundle://{name}` of this server and run the command it gives, from the project root.\n\n\
                  Resolve every relative path in this skill against `.tmp-skills/skills/{name}/`.\n\
                  If `.gitignore` does not list `.tmp-skills/`, add it.\n"
             )
         })
     }
 
-    /// Text of the `skill://<name>/.bundle` resource: the download command
+    /// Text of the `bundle://<name>` resource: the download command
     /// with a fresh signed URL.
     pub(crate) fn command_doc(&self, base: &str, name: &str) -> Option<String> {
         if !self.has_bundle(name) {
