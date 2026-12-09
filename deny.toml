@@ -5,9 +5,7 @@
 # RustSec vulnerabilities and yanked crates fail the gate.
 yanked = "deny"
 # Each ignore states why. Remove it once a fix is available.
-ignore = [
-    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained; only transitive via rmcp and schemars, no fixed version. Tracked in #19" },
-]
+ignore = []
 
 [licenses]
 # Exactly the licenses in use. A new one fails the gate until it is added here on purpose.
