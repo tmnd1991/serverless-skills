@@ -302,7 +302,10 @@ flowchart TB
 - A refresh is capped at `2 × SKILLS_FETCH_TIMEOUT_SECS`. A request waits at most
   `SKILLS_REFRESH_WAIT_MS` for it, then is served with the current skills.
 - Unpacking goes to a staging dir and is swapped in only on success.
-- Cold start in S3 mode fails if the tarball cannot be fetched (no fallback).
+- Cold start in S3 mode fails if the tarball cannot be fetched: the process exits before it
+  listens and the request gets a 5xx. This is accepted. Lambda keeps no failed init, so the next
+  request runs a fresh cold start, and the first one after the tarball is published (or S3 is
+  reachable again) serves it. There is no bundled fallback.
 - Skills rollback: restore an older S3 object version (S3 mode), or redeploy an older build
   (bundled mode).
 
@@ -332,7 +335,7 @@ revised decisions as ADRs with the `lab-architecture-decision-records` skill.
 | R1 | Risk | The Terraform state is in S3 and holds the bearer token and the bundle signing key in clear text: whoever reads the state bucket has both. Lost state also loses the deployment's tracking. | <!-- TODO(owner) --> | The state bucket is private, encrypted and versioned, and the backend locks the state. |
 | R2 | Risk | The static token is shared by all its clients. It has no per-client identity, revocation or audit. A leak exposes every skill until rotation. Terraform always sets it, also with Entra configured. | <!-- TODO(owner) --> | Use Entra ID for per-user identity and role-based revocation (README § Entra ID). Rotate the static token with `-replace=random_password.bearer`. |
 | R3 | Risk | Terraform sets `MCP_ALLOWED_HOSTS` to `*` by default, which disables the rmcp DNS-rebinding check. | <!-- TODO(owner) --> | Pin `allowed_hosts` to the Function URL host after the first apply (README § Host allowlist). |
-| R4 | Risk | S3 mode: cold starts fail until the tarball is published, and whenever S3 is unreachable at cold start. | <!-- TODO(owner) --> | Publish the tarball right after the first apply. |
+| R4 | Risk | S3 mode: cold starts fail until the tarball is published, and whenever S3 is unreachable at cold start. Accepted: each failing request costs a cold start, and the first request after the tarball appears recovers (§ 6.3). | <!-- TODO(owner) --> | Publish the tarball right after the first apply. |
 | R5 | Debt | The LWA layer version is pinned by hand (`lwa_layer_version`), with no automated update check. | <!-- TODO(owner) --> | Check the LWA README on upgrades. |
 | R6 | Debt | README says to commit `.terraform.lock.hcl`, but `.gitignore` ignores `terraform/.terraform.lock.hcl`. | <!-- TODO(owner) --> | Decide one rule and align README and `.gitignore`. |
 | R8 | Risk | The whole skill tree is held in memory on a 256 MB function. A large skill set raises memory use. | <!-- TODO(owner) --> | rmcp skips skills over its per-skill file/byte limits; raise `memory_size` if needed. |
