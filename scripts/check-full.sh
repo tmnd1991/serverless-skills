@@ -23,6 +23,6 @@ cargo deny check
 
 terraform fmt -check -recursive terraform
 # -backend=false: downloads the providers only; no state, no AWS credentials.
-# terraform/.terraform/ and the lock file are git-ignored.
+# terraform/.terraform/ is git-ignored; terraform/.terraform.lock.hcl is committed.
 terraform -chdir=terraform init -backend=false -input=false >/dev/null
 terraform -chdir=terraform validate
