@@ -1,0 +1,345 @@
+//! `GET /bundle/{name}`, the block appended to `SKILL.md` and the `bundle://<name>`
+//! resource it points to, whose signed link downloads the skill without a bearer token.
+
+use std::{
+    io::Read,
+    num::NonZeroU64,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use flate2::read::GzDecoder;
+use hmac::{Hmac, KeyInit, Mac};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use skills_server::{
+    AllowedHosts, AppConfig, Auth, BearerToken, BoxFuture, BundleConfig, RefreshConfig, Refresher,
+    SigningKey, SkillSource, build_router, load_catalog,
+};
+
+const TOKEN: &str = "test-token-123";
+const PROTOCOL: &str = "2026-07-28";
+const KEY: &str = "0123456789abcdef0123456789abcdef";
+
+fn fixtures() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/skills")
+}
+
+async fn spawn(refresher: Option<Arc<Refresher>>) -> String {
+    let app = build_router(
+        load_catalog(&fixtures()).unwrap(),
+        AppConfig {
+            auth: Auth::Static(BearerToken::new(TOKEN.into()).unwrap()),
+            allowed_hosts: AllowedHosts::Any,
+            bundle: BundleConfig {
+                key: SigningKey::new(KEY.into()).unwrap(),
+                ttl_secs: NonZeroU64::new(300).unwrap(),
+                skills_root: fixtures(),
+            },
+        },
+        refresher,
+    )
+    .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("http://{addr}")
+}
+
+/// A JSON-RPC call with the bearer token, as a client behind a proxy sends it.
+async fn call(base: &str, method: &str, uri: &str) -> Value {
+    call_at(&format!("{base}/mcp"), method, uri).await
+}
+
+async fn call_at(endpoint: &str, method: &str, uri: &str) -> Value {
+    reqwest::Client::new()
+        .post(endpoint)
+        .header("Accept", "application/json, text/event-stream")
+        .header("MCP-Protocol-Version", PROTOCOL)
+        .header("Mcp-Method", method)
+        .header("Mcp-Name", uri)
+        .header("Host", "example.test")
+        .header("X-Forwarded-Proto", "https")
+        .bearer_auth(TOKEN)
+        .json(&json!({
+            "jsonrpc": "2.0", "id": 1, "method": method,
+            "params": {
+                "uri": uri,
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": PROTOCOL,
+                    "io.modelcontextprotocol/clientCapabilities": {},
+                    "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "1"},
+                },
+            },
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
+async fn read(base: &str, uri: &str) -> String {
+    let body = call(base, "resources/read", uri).await;
+    body["result"]["contents"][0]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no text in {body}"))
+        .to_owned()
+}
+
+fn stored(skill: &str, path: &str) -> String {
+    std::fs::read_to_string(fixtures().join(skill).join(path)).unwrap()
+}
+
+/// The signed URL inside the `bundle://` text, with the public host swapped for `base`.
+fn signed_url(text: &str, base: &str) -> String {
+    let start = text.find("\"https://example.test").expect("URL in command") + 1;
+    let len = text[start..].find('"').unwrap();
+    text[start..start + len].replacen("https://example.test", base, 1)
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+fn sign(name: &str, exp: u64) -> String {
+    let mut mac = Hmac::<Sha256>::new_from_slice(KEY.as_bytes()).unwrap();
+    mac.update(format!("{name}\n{exp}").as_bytes());
+    mac.finalize()
+        .into_bytes()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+async fn status(url: &str) -> u16 {
+    reqwest::get(url).await.unwrap().status().as_u16()
+}
+
+struct Entry {
+    path: String,
+    mode: u32,
+    bytes: Vec<u8>,
+}
+
+fn unpack(gz: &[u8]) -> Vec<Entry> {
+    let mut archive = tar::Archive::new(GzDecoder::new(gz));
+    archive
+        .entries()
+        .unwrap()
+        .map(|entry| {
+            let mut entry = entry.unwrap();
+            let mut bytes = Vec::new();
+            entry.read_to_end(&mut bytes).unwrap();
+            Entry {
+                path: entry.path().unwrap().to_string_lossy().into_owned(),
+                mode: entry.header().mode().unwrap(),
+                bytes,
+            }
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn bundle_link_downloads_the_skill_with_modes() {
+    let base = spawn(None).await;
+    let text = read(&base, "skill://scripted/SKILL.md").await;
+
+    let original = stored("scripted", "SKILL.md");
+    assert!(text.starts_with(&original), "{text}");
+    assert!(text.contains("`bundle://scripted`"));
+    assert!(
+        !text.contains("exp="),
+        "SKILL.md must not hold the signed link"
+    );
+    assert_eq!(text, read(&base, "skill://scripted/SKILL.md").await);
+
+    let command = read(&base, "bundle://scripted").await;
+    assert!(command.contains("\"https://example.test/bundle/scripted?exp="));
+    assert!(command.contains("tar -xzf .tmp-skills/scripted.tgz -C .tmp-skills"));
+    assert!(command.contains(".tmp-skills/skills/scripted/"));
+
+    let resp = reqwest::get(signed_url(&command, &base)).await.unwrap();
+    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.headers()["content-type"], "application/gzip");
+    assert_eq!(resp.headers()["cache-control"], "no-store");
+    let mut entries = unpack(&resp.bytes().await.unwrap());
+    entries.sort_by(|a, b| a.path.cmp(&b.path));
+    let got: Vec<_> = entries
+        .iter()
+        .map(|e| (e.path.as_str(), e.mode, e.bytes.as_slice()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("skills/scripted/SKILL.md", 0o644, original.as_bytes()),
+            (
+                "skills/scripted/scripts/run.sh",
+                0o755,
+                stored("scripted", "scripts/run.sh").as_bytes()
+            ),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn expired_link_is_refused() {
+    let base = spawn(None).await;
+    let exp = unix_now() - 1;
+    let sig = sign("scripted", exp);
+    assert_eq!(
+        status(&format!("{base}/bundle/scripted?exp={exp}&sig={sig}")).await,
+        403
+    );
+    let exp = unix_now() + 60;
+    let sig = sign("scripted", exp);
+    assert_eq!(
+        status(&format!("{base}/bundle/scripted?exp={exp}&sig={sig}")).await,
+        200
+    );
+}
+
+#[tokio::test]
+async fn tampered_link_is_refused() {
+    let base = spawn(None).await;
+    let exp = unix_now() + 60;
+    let sig = sign("scripted", exp);
+    let flipped = format!(
+        "{}{}",
+        if sig.starts_with('0') { '1' } else { '0' },
+        &sig[1..]
+    );
+    for url in [
+        format!("{base}/bundle/single?exp={exp}&sig={sig}"),
+        format!("{base}/bundle/scripted?exp={}&sig={sig}", exp + 1),
+        format!("{base}/bundle/scripted?exp={exp}&sig={flipped}"),
+        format!("{base}/bundle/scripted?exp={exp}"),
+        format!("{base}/bundle/scripted?sig={sig}"),
+        format!("{base}/bundle/scripted?exp=abc&sig={sig}"),
+        format!("{base}/bundle/scripted"),
+    ] {
+        let resp = reqwest::get(&url).await.unwrap();
+        assert_eq!(resp.status(), 403, "{url}");
+        assert!(resp.bytes().await.unwrap().is_empty(), "{url}");
+    }
+}
+
+#[tokio::test]
+async fn unknown_skill_is_not_found() {
+    let base = spawn(None).await;
+    let exp = unix_now() + 60;
+    let sig = sign("nope", exp);
+    assert_eq!(
+        status(&format!("{base}/bundle/nope?exp={exp}&sig={sig}")).await,
+        404
+    );
+}
+
+#[tokio::test]
+async fn single_file_skill_gets_no_block() {
+    let base = spawn(None).await;
+    let text = read(&base, "skill://single/SKILL.md").await;
+    assert_eq!(text, stored("single", "SKILL.md"));
+}
+
+#[tokio::test]
+async fn other_resources_are_unchanged() {
+    let base = spawn(None).await;
+    let text = read(&base, "skill://scripted/scripts/run.sh").await;
+    assert_eq!(text, stored("scripted", "scripts/run.sh"));
+}
+
+struct CountingSource {
+    calls: AtomicUsize,
+}
+
+impl SkillSource for CountingSource {
+    fn root(&self) -> &Path {
+        Path::new("unused")
+    }
+
+    fn fetch(&self, _etag: Option<String>) -> BoxFuture<'_, anyhow::Result<Option<String>>> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Ok(None) })
+    }
+}
+
+#[tokio::test]
+async fn bundle_route_needs_no_token_and_does_not_refresh() {
+    let source = Arc::new(CountingSource {
+        calls: AtomicUsize::new(0),
+    });
+    let refresher = Refresher::new(
+        load_catalog(&fixtures()).unwrap(),
+        source.clone(),
+        None,
+        RefreshConfig {
+            interval: Duration::ZERO,
+            wait: Duration::from_millis(100),
+            task_timeout: Duration::from_secs(1),
+        },
+    );
+    let base = spawn(Some(refresher)).await;
+    let exp = unix_now() + 60;
+    let sig = sign("scripted", exp);
+    assert_eq!(
+        status(&format!("{base}/bundle/scripted?exp={exp}&sig={sig}")).await,
+        200
+    );
+    assert_eq!(source.calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn listed_size_and_digest_match_the_served_skill_md() {
+    let base = spawn(None).await;
+    for name in ["scripted", "single"] {
+        let uri = format!("skill://{name}/SKILL.md");
+        let served = read(&base, &uri).await;
+        let got = call(&base, "skills/get", &uri).await;
+        let entry = got["result"]["skill"]["resources"]
+            .as_array()
+            .unwrap_or_else(|| panic!("no resources in {got}"))
+            .iter()
+            .find(|f| f["uri"] == uri)
+            .unwrap()
+            .clone();
+        assert_eq!(entry["size"], served.len(), "{name}");
+        let digest: String = Sha256::digest(served.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(entry["digest"], format!("sha256:{digest}"), "{name}");
+
+        let listed = call(&base, "resources/list", &uri).await;
+        let resource = listed["result"]["resources"]
+            .as_array()
+            .unwrap_or_else(|| panic!("no resources in {listed}"))
+            .iter()
+            .find(|r| r["uri"] == uri)
+            .unwrap();
+        assert_eq!(resource["size"], served.len(), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn single_file_skill_has_no_bundle_resource() {
+    let base = spawn(None).await;
+    let body = call(&base, "resources/read", "bundle://single").await;
+    assert!(body["error"].is_object(), "{body}");
+}
+
+#[tokio::test]
+async fn skills_filter_hides_the_bundle_resource() {
+    let base = spawn(None).await;
+    let endpoint = format!("{base}/mcp?skills=single");
+    let body = call_at(&endpoint, "resources/read", "bundle://scripted").await;
+    assert!(body["error"].is_object(), "{body}");
+}

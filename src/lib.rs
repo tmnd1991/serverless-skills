@@ -5,8 +5,10 @@
 //! integration tests can build the exact same router the Lambda runs.
 
 mod auth;
+mod bundle;
 mod entra;
 mod filter;
+mod http;
 mod oauth;
 mod source;
 
@@ -29,8 +31,9 @@ use rmcp::{
     model::{
         GetSkillRequestParams, GetSkillResult, Implementation, ListResourcesResult,
         ListSkillsResult, PaginatedRequestParams, ReadResourceDirectoryRequestParams,
-        ReadResourceDirectoryResult, ReadResourceRequestParams, ReadResourceResponse, Resource,
-        ServerCapabilities, ServerConfig, Skill,
+        ReadResourceDirectoryResult, ReadResourceRequestParams, ReadResourceResponse,
+        ReadResourceResult, Resource, ResourceContents, ServerCapabilities, ServerConfig, Skill,
+        SkillResource, SkillResources,
     },
     service::RequestContext,
     transport::streamable_http_server::{
@@ -41,8 +44,11 @@ use tokio::{sync::watch, time::Instant};
 
 use crate::auth::Caller;
 pub use crate::auth::{Auth, BearerToken};
+use crate::bundle::Bundles;
+pub use crate::bundle::{BundleConfig, SigningKey};
 pub use crate::entra::EntraConfig;
 use crate::filter::{SkillFilter, Visible};
+use crate::http::base_url;
 pub use crate::source::{BoxFuture, S3Source, SkillSource};
 
 /// Git commit the binary was built from (`GIT_SHA` at compile time, set by
@@ -56,11 +62,12 @@ pub const GIT_SHA: &str = match option_env!("GIT_SHA") {
 #[derive(Clone)]
 struct SkillServer {
     skills: Arc<SkillCatalog>,
+    bundles: Arc<Bundles>,
 }
 
 impl SkillServer {
-    fn new(skills: Arc<SkillCatalog>) -> Self {
-        Self { skills }
+    fn new(skills: Arc<SkillCatalog>, bundles: Arc<Bundles>) -> Self {
+        Self { skills, bundles }
     }
 }
 
@@ -83,7 +90,9 @@ impl ServerHandler for SkillServer {
         _req: Option<PaginatedRequestParams>,
         ctx: RequestContext<RoleServer>,
     ) -> Result<ListSkillsResult, ErrorData> {
-        Ok(ListSkillsResult::with_all_items(self.visible(&ctx)?.skills))
+        let mut skills = self.visible(&ctx)?.skills;
+        skills.iter_mut().for_each(|s| self.fix_manifest(s));
+        Ok(ListSkillsResult::with_all_items(skills))
     }
 
     async fn get_skill(
@@ -91,13 +100,14 @@ impl ServerHandler for SkillServer {
         req: GetSkillRequestParams,
         ctx: RequestContext<RoleServer>,
     ) -> Result<GetSkillResult, ErrorData> {
-        let skill = self
+        let mut skill = self
             .visible(&ctx)?
             .skills
             .into_iter()
             .find(|s| s.uri == req.uri)
             .ok_or_else(|| ErrorData::invalid_params(format!("unknown skill {}", req.uri), None))?;
         log_use(&ctx, "skills/get", &skill);
+        self.fix_manifest(&mut skill);
         Ok(GetSkillResult::new(skill))
     }
 
@@ -116,6 +126,7 @@ impl ServerHandler for SkillServer {
         let mut dir = self.skills.read_resource_directory(&req.uri)?;
         // A skill directory may contain a nested (possibly hidden) skill.
         dir.resources.retain(|r| visible.allows_uri(&r.uri));
+        dir.resources.iter_mut().for_each(|r| self.fix_size(r));
         Ok(dir)
     }
 
@@ -130,6 +141,10 @@ impl ServerHandler for SkillServer {
             .resources()
             .into_iter()
             .filter(|r| visible.allows_uri(&r.uri))
+            .map(|mut r| {
+                self.fix_size(&mut r);
+                r
+            })
             .collect();
         Ok(ListResourcesResult::with_all_items(resources))
     }
@@ -140,14 +155,22 @@ impl ServerHandler for SkillServer {
         ctx: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
         let visible = self.visible(&ctx)?;
-        let content = visible
-            .allows_uri(&req.uri)
-            .then(|| self.skills.read_resource(&req.uri))
-            .flatten()
-            .ok_or_else(|| ErrorData::resource_not_found(req.uri.clone(), None))?;
+        let mut content = match req.uri.strip_prefix("bundle://") {
+            Some(name) => self.bundle_command(&ctx, &visible, name),
+            None => visible
+                .allows_uri(&req.uri)
+                .then(|| self.skills.read_resource(&req.uri))
+                .flatten(),
+        }
+        .ok_or_else(|| ErrorData::resource_not_found(req.uri.clone(), None))?;
         // Reading a skill's SKILL.md is a use; reading its other files is not.
         if let Some(skill) = visible.skills.iter().find(|s| s.uri == req.uri) {
             log_use(&ctx, "resources/read", skill);
+            if let Some(text) = self.augmented_manifest(&req.uri) {
+                content.contents = vec![
+                    ResourceContents::text(text, req.uri.clone()).with_mime_type("text/markdown"),
+                ];
+            }
         }
         Ok(content.into())
     }
@@ -161,6 +184,68 @@ impl SkillServer {
             None => None,
         };
         Ok(Visible::new(self.skills.skills(), filter.as_ref()))
+    }
+
+    /// The name of the skill whose `SKILL.md` is at `uri`.
+    fn manifest_name(uri: &str) -> Option<&str> {
+        uri.strip_prefix("skill://")?.strip_suffix("/SKILL.md")
+    }
+
+    /// Stored text of the `SKILL.md` at `uri`.
+    fn manifest_text(&self, uri: &str) -> Option<String> {
+        let result = self.skills.read_resource(uri)?;
+        result.contents.into_iter().find_map(|item| {
+            if let ResourceContents::TextResourceContents { text, .. } = item {
+                Some(text)
+            } else {
+                None
+            }
+        })
+    }
+
+    /// The text served for the `SKILL.md` at `uri` when its skill has a
+    /// bundle, else `None` (the stored text is served as it is).
+    fn augmented_manifest(&self, uri: &str) -> Option<String> {
+        let name = Self::manifest_name(uri)?;
+        self.bundles.augment(name, &self.manifest_text(uri)?)
+    }
+
+    /// Fix the size and digest of the skill's `SKILL.md` when it is augmented,
+    /// so they match what `resources/read` serves.
+    fn fix_manifest(&self, skill: &mut Skill) {
+        if let SkillResources::Files(files) = &mut skill.resources
+            && let Some(file) = files.iter_mut().find(|f| f.uri == skill.uri)
+            && let Some(text) = self.augmented_manifest(&skill.uri)
+        {
+            *file = SkillResource::from_bytes(skill.uri.clone(), text.as_bytes());
+        }
+    }
+
+    /// Fix `resource.size` when it describes a `SKILL.md` that is augmented.
+    fn fix_size(&self, resource: &mut Resource) {
+        if let Some(text) = self.augmented_manifest(&resource.uri) {
+            resource.size = u64::try_from(text.len()).ok();
+        }
+    }
+
+    /// The `bundle://<name>` resource: the download command with a fresh signed
+    /// URL. It is outside `skill://<name>/`, because clients read only listed
+    /// files there, and a fresh URL cannot match a listed digest.
+    fn bundle_command(
+        &self,
+        ctx: &RequestContext<RoleServer>,
+        visible: &Visible,
+        name: &str,
+    ) -> Option<ReadResourceResult> {
+        if !visible.allows_uri(&format!("skill://{name}")) {
+            return None;
+        }
+        let parts = ctx.extensions.get::<axum::http::request::Parts>()?;
+        let text = self.bundles.command_doc(&base_url(&parts.headers), name)?;
+        Some(ReadResourceResult::new(vec![
+            ResourceContents::text(text, format!("bundle://{name}"))
+                .with_mime_type("text/markdown"),
+        ]))
     }
 }
 
@@ -224,6 +309,8 @@ pub struct AppConfig {
     pub auth: Auth,
     /// `Host` header values the MCP transport accepts.
     pub allowed_hosts: AllowedHosts,
+    /// How `/bundle` URLs are signed. Always on.
+    pub bundle: BundleConfig,
 }
 
 /// Load the skills catalog from `dir`. Call once at startup.
@@ -333,7 +420,8 @@ impl Refresher {
     }
 }
 
-/// Build the axum app: `/healthz` and `/version` (open), `/mcp` (authenticated),
+/// Build the axum app: `/healthz`, `/version` and `/bundle/{name}` (open; the
+/// last one needs a signed URL), `/mcp` (authenticated),
 /// and with Entra the OAuth discovery and pass-through routes (open).
 ///
 /// With a `refresher`, `/mcp` requests that pass auth may refresh the skills.
@@ -356,8 +444,10 @@ pub fn build_router(
         AllowedHosts::List(hosts) => transport.with_allowed_hosts(hosts),
     };
 
+    let bundles = Bundles::new(config.bundle, skills.clone());
+    let served = bundles.clone();
     let mcp = StreamableHttpService::new(
-        move || Ok(SkillServer::new(skills.clone())),
+        move || Ok(SkillServer::new(skills.clone(), served.clone())),
         Arc::new(NeverSessionManager::default()),
         transport,
     );
@@ -374,6 +464,7 @@ pub fn build_router(
     let router = Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route("/version", get(|| async { GIT_SHA }))
+        .merge(bundle::routes(bundles))
         .merge(protected);
     Ok(router.merge(oauth.unwrap_or_default()))
 }

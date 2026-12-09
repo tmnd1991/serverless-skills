@@ -19,3 +19,5 @@ terraform/*/terraform.tfvars
 # S3 backend bucket and region.
 terraform/*.tfbackend
 terraform/*/*.tfbackend
+
+.tmp-skills/

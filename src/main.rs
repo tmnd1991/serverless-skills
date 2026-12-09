@@ -1,11 +1,11 @@
 //! Lambda entry point: reads the environment, builds the router and serves it.
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{num::NonZeroU64, path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::Context;
 use skills_server::{
-    AllowedHosts, AppConfig, Auth, BearerToken, EntraConfig, RefreshConfig, Refresher, S3Source,
-    SkillSource, build_router, load_catalog,
+    AllowedHosts, AppConfig, Auth, BearerToken, BundleConfig, EntraConfig, RefreshConfig,
+    Refresher, S3Source, SigningKey, SkillSource, build_router, load_catalog,
 };
 use tracing_subscriber::EnvFilter;
 
@@ -22,14 +22,23 @@ async fn main() -> anyhow::Result<()> {
 
     let auth = auth_from_env(env_nonempty)?;
     let allowed_hosts = AllowedHosts::parse(std::env::var("MCP_ALLOWED_HOSTS").ok().as_deref());
+    let s3_uri = env_nonempty("SKILLS_S3_URI");
+    // Where the catalog is loaded from; the bundle route reads the files here.
+    let skills_root = match s3_uri {
+        Some(_) => PathBuf::from(S3_SKILLS_DIR),
+        None => PathBuf::from(env_nonempty("SKILLS_DIR").unwrap_or_else(|| "./skills".into())),
+    };
+    let bundle = bundle_from_env(env_nonempty, skills_root.clone())?;
 
     // Loaded once, outside the per-request factory: warm invocations reuse it.
-    let (skills, refresher) = match env_nonempty("SKILLS_S3_URI") {
+    let (skills, refresher) = match s3_uri {
         Some(uri) => {
-            let fetch_timeout = Duration::from_secs(env_u64("SKILLS_FETCH_TIMEOUT_SECS", 5)?);
-            let refresh_secs = env_u64("SKILLS_REFRESH_SECS", 60)?;
-            let refresh_wait = Duration::from_millis(env_u64("SKILLS_REFRESH_WAIT_MS", 300)?);
-            let source = S3Source::new(&uri, PathBuf::from("/tmp/skills"), fetch_timeout).await?;
+            let fetch_timeout =
+                Duration::from_secs(env_u64(env_nonempty, "SKILLS_FETCH_TIMEOUT_SECS", 5)?);
+            let refresh_secs = env_u64(env_nonempty, "SKILLS_REFRESH_SECS", 60)?;
+            let refresh_wait =
+                Duration::from_millis(env_u64(env_nonempty, "SKILLS_REFRESH_WAIT_MS", 300)?);
+            let source = S3Source::new(&uri, skills_root.clone(), fetch_timeout).await?;
             let etag = source
                 .fetch(None)
                 .await
@@ -53,11 +62,9 @@ async fn main() -> anyhow::Result<()> {
             (skills, refresher)
         }
         None => {
-            let root =
-                PathBuf::from(env_nonempty("SKILLS_DIR").unwrap_or_else(|| "./skills".into()));
-            let skills = load_catalog(&root)
-                .with_context(|| format!("loading skills from {}", root.display()))?;
-            tracing::info!(skills = skills.skills().len(), dir = %root.display(), "skills catalog loaded");
+            let skills = load_catalog(&skills_root)
+                .with_context(|| format!("loading skills from {}", skills_root.display()))?;
+            tracing::info!(skills = skills.skills().len(), dir = %skills_root.display(), "skills catalog loaded");
             (skills, None)
         }
     };
@@ -68,6 +75,7 @@ async fn main() -> anyhow::Result<()> {
         AppConfig {
             auth,
             allowed_hosts,
+            bundle,
         },
         refresher,
     )?;
@@ -79,6 +87,27 @@ async fn main() -> anyhow::Result<()> {
         .with_graceful_shutdown(shutdown_signal())
         .await?;
     Ok(())
+}
+
+/// Where the S3 source unpacks the skills on Lambda.
+const S3_SKILLS_DIR: &str = "/tmp/skills";
+const DEFAULT_BUNDLE_URL_TTL_SECS: u64 = 300;
+
+/// Build [`BundleConfig`] from `BUNDLE_SIGNING_KEY` (required) and
+/// `BUNDLE_URL_TTL_SECS`, read via `var`.
+fn bundle_from_env(
+    var: impl Fn(&str) -> Option<String>,
+    skills_root: PathBuf,
+) -> anyhow::Result<BundleConfig> {
+    let key = var("BUNDLE_SIGNING_KEY").context("BUNDLE_SIGNING_KEY must be set")?;
+    let key = SigningKey::new(key).context("BUNDLE_SIGNING_KEY is invalid")?;
+    let ttl_secs = env_u64(var, "BUNDLE_URL_TTL_SECS", DEFAULT_BUNDLE_URL_TTL_SECS)?;
+    let ttl_secs = NonZeroU64::new(ttl_secs).context("BUNDLE_URL_TTL_SECS must be above 0")?;
+    Ok(BundleConfig {
+        key,
+        ttl_secs,
+        skills_root,
+    })
 }
 
 const LOGIN_URL: &str = "https://login.microsoftonline.com";
@@ -140,8 +169,8 @@ fn env_nonempty(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.trim().is_empty())
 }
 
-fn env_u64(name: &str, default: u64) -> anyhow::Result<u64> {
-    env_nonempty(name).map_or(Ok(default), |v| {
+fn env_u64(var: impl Fn(&str) -> Option<String>, name: &str, default: u64) -> anyhow::Result<u64> {
+    var(name).map_or(Ok(default), |v| {
         v.trim()
             .parse()
             .with_context(|| format!("{name} must be an integer, got {v:?}"))
@@ -222,6 +251,47 @@ mod tests {
             "https://login.microsoftonline.com/tid/oauth2/v2.0/token"
         );
         assert_eq!(entra.client_id, "cid");
+    }
+
+    const KEY: &str = "0123456789abcdef0123456789abcdef";
+
+    fn bundle(vars: &[(&str, &str)]) -> anyhow::Result<BundleConfig> {
+        bundle_from_env(env(vars), PathBuf::from("skills"))
+    }
+
+    #[test]
+    fn bundle_key_is_required() {
+        for vars in [&[][..], &[("BUNDLE_SIGNING_KEY", "")][..]] {
+            let err = bundle(vars).unwrap_err().to_string();
+            assert!(err.contains("BUNDLE_SIGNING_KEY"), "{err}");
+        }
+    }
+
+    #[test]
+    fn bundle_key_must_have_32_bytes() {
+        let err = format!(
+            "{:#}",
+            bundle(&[("BUNDLE_SIGNING_KEY", "short")]).unwrap_err()
+        );
+        assert!(err.contains("BUNDLE_SIGNING_KEY"), "{err}");
+    }
+
+    #[test]
+    fn bundle_ttl_defaults_to_300() {
+        let cfg = bundle(&[("BUNDLE_SIGNING_KEY", KEY)]).unwrap();
+        assert_eq!(cfg.ttl_secs.get(), 300);
+        let cfg = bundle(&[("BUNDLE_SIGNING_KEY", KEY), ("BUNDLE_URL_TTL_SECS", "60")]).unwrap();
+        assert_eq!(cfg.ttl_secs.get(), 60);
+    }
+
+    #[test]
+    fn bundle_ttl_must_be_a_positive_integer() {
+        for ttl in ["0", "abc", "-1", "1.5"] {
+            let err = bundle(&[("BUNDLE_SIGNING_KEY", KEY), ("BUNDLE_URL_TTL_SECS", ttl)])
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("BUNDLE_URL_TTL_SECS"), "{ttl}: {err}");
+        }
     }
 
     #[test]
