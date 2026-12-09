@@ -3,7 +3,8 @@
 use std::{
     fs,
     future::Future,
-    io,
+    io::{self, Read},
+    num::NonZeroU64,
     path::{Path, PathBuf},
     pin::Pin,
     sync::atomic::{AtomicU64, Ordering},
@@ -14,6 +15,7 @@ use anyhow::Context;
 use aws_sdk_s3::Client;
 use flate2::read::GzDecoder;
 use tar::EntryType;
+use tokio::io::AsyncWriteExt;
 
 /// Boxed `Send` future, so [`SkillSource`] can be used as `dyn`.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -28,18 +30,47 @@ pub trait SkillSource: Send + Sync + 'static {
     fn fetch(&self, etag: Option<String>) -> BoxFuture<'_, anyhow::Result<Option<String>>>;
 }
 
+/// Most bytes of regular files one skills tarball may unpack to.
+///
+/// The catalog holds every file's bytes in memory, and a reload holds the old
+/// and the new snapshot at once. This bound keeps a large or hostile tarball
+/// from running the function out of memory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnpackLimit(NonZeroU64);
+
+impl UnpackLimit {
+    /// A limit of `mib` MiB.
+    pub fn from_mib(mib: NonZeroU64) -> anyhow::Result<Self> {
+        let bytes = mib
+            .checked_mul(NonZeroU64::new(1024 * 1024).expect("1 MiB is not zero"))
+            .context("unpack limit overflows u64 bytes")?;
+        Ok(Self(bytes))
+    }
+
+    fn bytes(self) -> u64 {
+        self.0.get()
+    }
+}
+
 /// `s3://bucket/key` pointing at a gzipped tarball of the skills root.
 pub struct S3Source {
     client: Client,
     bucket: String,
     key: String,
     root: PathBuf,
+    limit: UnpackLimit,
 }
 
 impl S3Source {
     /// Parse `uri` and build an S3 client whose calls time out after `timeout`.
-    /// AWS region and credentials come from the standard AWS environment.
-    pub async fn new(uri: &str, root: PathBuf, timeout: Duration) -> anyhow::Result<Self> {
+    /// A tarball over `limit` is refused. AWS region and credentials come from
+    /// the standard AWS environment.
+    pub async fn new(
+        uri: &str,
+        root: PathBuf,
+        timeout: Duration,
+        limit: UnpackLimit,
+    ) -> anyhow::Result<Self> {
         let (bucket, key) = uri
             .strip_prefix("s3://")
             .and_then(|rest| rest.split_once('/'))
@@ -56,6 +87,7 @@ impl S3Source {
             bucket: bucket.into(),
             key: key.into(),
             root,
+            limit,
         })
     }
 }
@@ -89,27 +121,64 @@ impl SkillSource for S3Source {
                 .e_tag()
                 .context("GetObject returned no ETag")?
                 .to_owned();
-            let bytes = resp.body.collect().await?.into_bytes();
+            // Stream to disk: the archive never sits in memory next to the catalog.
+            let download = Download::new(&self.root);
+            let mut file = tokio::fs::File::create(&download.0)
+                .await
+                .with_context(|| format!("create {}", download.0.display()))?;
+            let mut body = resp.body;
+            while let Some(chunk) = body.try_next().await? {
+                file.write_all(&chunk).await?;
+            }
+            file.flush().await?;
+            drop(file);
             let root = self.root.clone();
-            tokio::task::spawn_blocking(move || install(&bytes, &root)).await??;
+            let limit = self.limit;
+            tokio::task::spawn_blocking(move || {
+                let archive = fs::File::open(&download.0)
+                    .with_context(|| format!("open {}", download.0.display()))?;
+                install(io::BufReader::new(archive), &root, limit)
+            })
+            .await??;
             Ok(Some(etag))
         })
     }
 }
 
-/// Unpack a `.tar.gz` into a fresh staging dir, then swap it in for `root`.
-fn install(archive: &[u8], root: &Path) -> anyhow::Result<()> {
+/// A path next to `root`, unique to this process and call.
+fn sibling(root: &Path, kind: &str) -> PathBuf {
     static SEQ: AtomicU64 = AtomicU64::new(0);
-    let staging = root.with_file_name(format!(
-        "{}.staging-{}-{}",
+    root.with_file_name(format!(
+        "{}.{kind}-{}-{}",
         root.file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("skills"),
         std::process::id(),
         SEQ.fetch_add(1, Ordering::Relaxed),
-    ));
+    ))
+}
+
+/// The downloaded archive, deleted on drop, so a failed or cancelled refresh
+/// leaves nothing in `/tmp`.
+struct Download(PathBuf);
+
+impl Download {
+    fn new(root: &Path) -> Self {
+        Self(sibling(root, "download"))
+    }
+}
+
+impl Drop for Download {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// Unpack a `.tar.gz` into a fresh staging dir, then swap it in for `root`.
+fn install(archive: impl Read, root: &Path, limit: UnpackLimit) -> anyhow::Result<()> {
+    let staging = sibling(root, "staging");
     fs::create_dir_all(&staging)?;
-    let swap = unpack(archive, &staging).and_then(|()| {
+    let swap = unpack(archive, &staging, limit).and_then(|()| {
         match fs::remove_dir_all(root) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
             _ => {}
@@ -123,15 +192,23 @@ fn install(archive: &[u8], root: &Path) -> anyhow::Result<()> {
 }
 
 /// Extract regular files and directories only. `unpack_in` already refuses
-/// entries that would land outside `dest` (`..`, absolute paths).
-fn unpack(archive: &[u8], dest: &Path) -> anyhow::Result<()> {
+/// entries that would land outside `dest` (`..`, absolute paths). Stops before
+/// the file that would take the total past `limit`.
+fn unpack(archive: impl Read, dest: &Path, limit: UnpackLimit) -> anyhow::Result<()> {
     let mut tar = tar::Archive::new(GzDecoder::new(archive));
+    let mut total: u64 = 0;
     for entry in tar.entries()? {
         let mut entry = entry?;
-        if matches!(
-            entry.header().entry_type(),
-            EntryType::Regular | EntryType::Directory
-        ) {
+        let kind = entry.header().entry_type();
+        if kind == EntryType::Regular {
+            total = total.saturating_add(entry.header().size()?);
+            anyhow::ensure!(
+                total <= limit.bytes(),
+                "skills tarball unpacks to more than the limit of {} MiB",
+                limit.bytes() / (1024 * 1024)
+            );
+        }
+        if matches!(kind, EntryType::Regular | EntryType::Directory) {
             entry.unpack_in(dest)?;
         }
     }
@@ -149,6 +226,65 @@ mod tests {
         h.set_size(size);
         h.set_mode(0o644);
         h
+    }
+
+    fn mib(n: u64) -> UnpackLimit {
+        UnpackLimit::from_mib(NonZeroU64::new(n).unwrap()).unwrap()
+    }
+
+    /// One `skill-<i>/SKILL.md` of `size` bytes for each entry of `sizes`.
+    fn archive_of(sizes: &[usize]) -> Vec<u8> {
+        let mut b = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
+        for (i, &size) in sizes.iter().enumerate() {
+            let body = vec![b'x'; size];
+            b.append_data(
+                &mut header(EntryType::Regular, u64::try_from(size).unwrap()),
+                format!("skill-{i}/SKILL.md"),
+                &body[..],
+            )
+            .unwrap();
+        }
+        b.into_inner().unwrap().finish().unwrap()
+    }
+
+    #[test]
+    fn install_refuses_a_tarball_over_the_limit_and_keeps_the_old_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("skills");
+        fs::create_dir_all(root.join("old")).unwrap();
+        let half = 512 * 1024 + 1;
+
+        let err = install(&archive_of(&[half, half])[..], &root, mib(1)).unwrap_err();
+
+        assert!(format!("{err:#}").contains("limit of 1 MiB"), "{err:#}");
+        assert!(root.join("old").is_dir(), "old skills replaced");
+        let names: Vec<_> = fs::read_dir(tmp.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["skills"], "staging dir left behind");
+    }
+
+    #[test]
+    fn install_accepts_a_tarball_exactly_at_the_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("skills");
+
+        install(&archive_of(&[512 * 1024, 512 * 1024])[..], &root, mib(1)).unwrap();
+
+        assert!(root.join("skill-1/SKILL.md").is_file());
+    }
+
+    #[test]
+    fn download_file_is_removed_on_drop() {
+        let tmp = tempfile::tempdir().unwrap();
+        let download = Download::new(&tmp.path().join("skills"));
+        fs::write(&download.0, b"tgz").unwrap();
+        let path = download.0.clone();
+
+        drop(download);
+
+        assert!(!path.exists());
     }
 
     fn archive() -> Vec<u8> {
@@ -178,7 +314,7 @@ mod tests {
         let root = tmp.path().join("skills");
         fs::create_dir_all(root.join("stale")).unwrap();
 
-        install(&archive(), &root).unwrap();
+        install(&archive()[..], &root, mib(1)).unwrap();
 
         assert!(root.join("hello/SKILL.md").is_file());
         assert!(!root.join("stale").exists());

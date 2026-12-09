@@ -5,7 +5,7 @@ use std::{num::NonZeroU64, path::PathBuf, sync::Arc, time::Duration};
 use anyhow::Context;
 use skills_server::{
     AllowedHosts, AppConfig, Auth, BearerToken, BundleConfig, EntraConfig, RefreshConfig,
-    Refresher, S3Source, SigningKey, SkillSource, build_router, load_catalog,
+    Refresher, S3Source, SigningKey, SkillSource, UnpackLimit, build_router, load_catalog,
 };
 use tracing_subscriber::EnvFilter;
 
@@ -38,7 +38,8 @@ async fn main() -> anyhow::Result<()> {
             let refresh_secs = env_u64(env_nonempty, "SKILLS_REFRESH_SECS", 60)?;
             let refresh_wait =
                 Duration::from_millis(env_u64(env_nonempty, "SKILLS_REFRESH_WAIT_MS", 300)?);
-            let source = S3Source::new(&uri, skills_root.clone(), fetch_timeout).await?;
+            let limit = unpack_limit_from_env(env_nonempty)?;
+            let source = S3Source::new(&uri, skills_root.clone(), fetch_timeout, limit).await?;
             let etag = source
                 .fetch(None)
                 .await
@@ -92,6 +93,24 @@ async fn main() -> anyhow::Result<()> {
 /// Where the S3 source unpacks the skills on Lambda.
 const S3_SKILLS_DIR: &str = "/tmp/skills";
 const DEFAULT_BUNDLE_URL_TTL_SECS: u64 = 300;
+/// Memory assumed when `AWS_LAMBDA_FUNCTION_MEMORY_SIZE` is unset (local runs).
+const DEFAULT_MEMORY_MB: u64 = 256;
+
+/// Build the S3 [`UnpackLimit`] from `SKILLS_MAX_MB`, read via `var`. Unset, it
+/// is 30% of `AWS_LAMBDA_FUNCTION_MEMORY_SIZE`, which Lambda sets: a reload
+/// holds two catalogs of about 1.0 to 1.3 times the file bytes each, plus
+/// about 40 MB for the server and the Lambda Web Adapter.
+fn unpack_limit_from_env(var: impl Fn(&str) -> Option<String>) -> anyhow::Result<UnpackLimit> {
+    let mib = match var("SKILLS_MAX_MB") {
+        Some(_) => env_u64(&var, "SKILLS_MAX_MB", 0)?,
+        None => {
+            env_u64(&var, "AWS_LAMBDA_FUNCTION_MEMORY_SIZE", DEFAULT_MEMORY_MB)?.saturating_mul(3)
+                / 10
+        }
+    };
+    let mib = NonZeroU64::new(mib).context("SKILLS_MAX_MB must be above 0")?;
+    UnpackLimit::from_mib(mib).context("SKILLS_MAX_MB is invalid")
+}
 
 /// Build [`BundleConfig`] from `BUNDLE_SIGNING_KEY` (required) and
 /// `BUNDLE_URL_TTL_SECS`, read via `var`.
@@ -291,6 +310,38 @@ mod tests {
                 .unwrap_err()
                 .to_string();
             assert!(err.contains("BUNDLE_URL_TTL_SECS"), "{ttl}: {err}");
+        }
+    }
+
+    fn limit(vars: &[(&str, &str)]) -> anyhow::Result<UnpackLimit> {
+        unpack_limit_from_env(env(vars))
+    }
+
+    fn mib(n: u64) -> UnpackLimit {
+        UnpackLimit::from_mib(NonZeroU64::new(n).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn unpack_limit_defaults_to_30_percent_of_lambda_memory() {
+        assert_eq!(limit(&[]).unwrap(), mib(76));
+        let vars = [("AWS_LAMBDA_FUNCTION_MEMORY_SIZE", "1024")];
+        assert_eq!(limit(&vars).unwrap(), mib(307));
+    }
+
+    #[test]
+    fn unpack_limit_is_overridden_by_skills_max_mb() {
+        let vars = [
+            ("AWS_LAMBDA_FUNCTION_MEMORY_SIZE", "1024"),
+            ("SKILLS_MAX_MB", "50"),
+        ];
+        assert_eq!(limit(&vars).unwrap(), mib(50));
+    }
+
+    #[test]
+    fn unpack_limit_must_be_a_positive_integer() {
+        for max in ["0", "abc", "-1"] {
+            let err = format!("{:#}", limit(&[("SKILLS_MAX_MB", max)]).unwrap_err());
+            assert!(err.contains("SKILLS_MAX_MB"), "{max}: {err}");
         }
     }
 

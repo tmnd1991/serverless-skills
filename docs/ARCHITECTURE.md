@@ -154,7 +154,7 @@ Lambda runs.
 | `src/bundle.rs` | `SigningKey` and `BundleConfig`, URL signing and checking, the open `/bundle/{name}` route and its `tar.gz`, the block appended to `SKILL.md` and the text of `bundle://<name>`. | Reads file bytes and permission bits from `skills_root`; the catalog decides which files exist. |
 | `src/http.rs` | `base_url`: builds `<base>` from `X-Forwarded-Proto` (default `http`) and `Host`. | Shared by `lib.rs` and `oauth.rs`. |
 | `src/filter.rs` | `SkillFilter` parses `?skills=` globs (`!` excludes). `Visible` decides which skills and URIs a request may see. Invalid pattern → `-32602`. | Pure logic, no I/O. Narrows visibility only; it is not access control. |
-| `src/source.rs` | `SkillSource` trait and `S3Source`. Downloads the tarball and unpacks it safely into a staging dir, then swaps it in for the root. | Extension point for new skill sources: implement `SkillSource` (`root`, `fetch(etag)`). Knows nothing about MCP. |
+| `src/source.rs` | `SkillSource` trait, `S3Source` and `UnpackLimit`. Streams the tarball to a file in `/tmp`, unpacks it safely into a staging dir, then swaps it in for the root. Refuses a tarball whose regular files exceed `UnpackLimit`. | Extension point for new skill sources: implement `SkillSource` (`root`, `fetch(etag)`). Knows nothing about MCP. |
 | `tests/http.rs` | Starts the real router on a random port. Checks open routes, static and Entra auth against a fake Entra server (JWKS and token endpoint), the OAuth routes, `skills/list`, `resources/read` and the filter. Signs tokens with the test-only keys in `tests/fixtures/entra/`. | Uses the public library API only. |
 
 Middleware order on `/mcp`: `require_auth` runs first, then `refresh` (S3 mode with `SKILLS_REFRESH_SECS` > 0), then
@@ -187,7 +187,9 @@ Invariants:
 - The transport is stateless: `NeverSessionManager`, `json_response = true`, no SSE keep-alive.
 - At most one refresh runs at a time. Its start time is stamped before it runs, so a failing
   source is retried once per interval, not once per request.
-- A failed refresh (S3 error, timeout, bad archive) keeps the old catalog.
+- A failed refresh (S3 error, timeout, bad archive, tarball over `SKILLS_MAX_MB`) keeps the old
+  catalog.
+- The tarball never sits in memory: it is streamed to `/tmp` and deleted after the unpack.
 
 # 4. Deployment
 
@@ -305,6 +307,9 @@ flowchart TB
 - A refresh is capped at `2 × SKILLS_FETCH_TIMEOUT_SECS`. A request waits at most
   `SKILLS_REFRESH_WAIT_MS` for it, then is served with the current skills.
 - Unpacking goes to a staging dir and is swapped in only on success.
+- Memory: a refresh holds the old and the new catalog, about 2.6 × the file size, plus about
+  40 MB for the process and LWA. `SKILLS_MAX_MB` (default 30% of `memory_size`) refuses a
+  tarball that would not fit, instead of an out-of-memory kill (README § Skill set size).
 - Cold start in S3 mode fails if the tarball cannot be fetched: the process exits before it
   listens and the request gets a 5xx. This is accepted. Lambda keeps no failed init, so the next
   request runs a fresh cold start, and the first one after the tarball is published (or S3 is
@@ -340,7 +345,7 @@ revised decisions as ADRs with the `lab-architecture-decision-records` skill.
 | R3 | Risk | Terraform sets `MCP_ALLOWED_HOSTS` to `*` by default, which disables the rmcp DNS-rebinding check. | <!-- TODO(owner) --> | Pin `allowed_hosts` to the Function URL host after the first apply (README § Host allowlist). |
 | R4 | Risk | S3 mode: cold starts fail until the tarball is published, and whenever S3 is unreachable at cold start. Accepted: each failing request costs a cold start, and the first request after the tarball appears recovers (§ 6.3). | <!-- TODO(owner) --> | Publish the tarball right after the first apply. |
 | R6 | Debt | README says to commit `.terraform.lock.hcl`, but `.gitignore` ignores `terraform/.terraform.lock.hcl`. | <!-- TODO(owner) --> | Decide one rule and align README and `.gitignore`. |
-| R8 | Risk | The whole skill tree is held in memory on a 256 MB function. A large skill set raises memory use. | <!-- TODO(owner) --> | rmcp skips skills over its per-skill file/byte limits; raise `memory_size` if needed. |
+| R8 | Risk | The whole skill tree is held in memory, twice during a refresh. At 256 MB this fits about 76 MB of skill files. A larger S3 tarball is refused: warm instances keep the old skills, cold starts fail. | <!-- TODO(owner) --> | `SKILLS_MAX_MB` bounds the unpacked size (default 30% of `memory_size`). Raise `memory_size` for larger skill sets. rmcp skips skills over its per-skill file/byte limits. |
 | R9 | Risk | The Entra login depends on current Claude Code and Entra behaviour, verified with Claude Code 2.1.332 (docs/facts/claude-code/, docs/facts/entra-id/). A client that starts to check the metadata `issuer` against the token `iss`, or other changes, can break the pass-through. | <!-- TODO(owner) --> | Behaviour pinned in KB facts with the Claude Code version. The static token keeps working. |
 | R10 | Risk | A leaked bundle URL downloads one skill until `exp`. A compromised skills source can now ship scripts that the agent runs, not only text. Every deployment needs `BUNDLE_SIGNING_KEY`, or it does not start. | <!-- TODO(owner) --> | Short TTL, one skill per URL, read-only route. The bucket is private and versioned; Claude Code asks before running scripts unless the user allows them. |
 | R11 | Risk | S3 mode: `/bundle` never refreshes the catalog, and each warm instance has its own. After a publish, a link from an updated instance can reach an old one, which answers `404` for a new skill or sends the old files of an updated skill. | <!-- TODO(owner) --> | Accepted: skills change about once a day. An `/mcp` request that refreshes the old instance, or its replacement, ends the mismatch. Revisit if publishes become frequent. |

@@ -67,6 +67,12 @@ variable "skills_refresh_wait_ms" {
   default     = 300
 }
 
+variable "skills_max_mb" {
+  description = "S3 mode: most MB of files a skills tarball may unpack to. Default (null): 30% of memory_size."
+  type        = number
+  default     = null
+}
+
 variable "memory_size" {
   description = "Lambda memory in MB."
   type        = number
