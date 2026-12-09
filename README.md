@@ -457,8 +457,9 @@ filter fields.message = "skill used"
 State is in S3 and contains the token and the bundle signing key: `skills-server/terraform.tfstate`, encrypted and locked.
 This module does not manage the bucket. Before the first `terraform init`, create a private,
 versioned bucket, restrict read access to it, and copy `terraform/s3.tfbackend.example` to
-`terraform/s3.tfbackend` with its name and region. Git ignores `s3.tfbackend`. Commit
-`.terraform.lock.hcl` after your first `terraform init`.
+`terraform/s3.tfbackend` with its name and region. Git ignores `s3.tfbackend`. The lock file `terraform/.terraform.lock.hcl` is committed. After changing a provider version,
+run `terraform -chdir=terraform providers lock -platform=linux_amd64 -platform=linux_arm64 -platform=darwin_arm64 -platform=darwin_amd64`
+and commit the result.
 
 ## Add a skill
 
