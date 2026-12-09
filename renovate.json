@@ -2,5 +2,36 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
     "config:recommended"
+  ],
+  "customDatasources": {
+    "lwa-layer": {
+      "description": "AWS Lambda Web Adapter layer versions, read from the layer ARNs in the LWA README",
+      "defaultRegistryUrlTemplate": "https://raw.githubusercontent.com/awslabs/aws-lambda-web-adapter/main/README.md",
+      "format": "plain",
+      "transformTemplates": [
+        "{ \"releases\": [releases.version[$contains($, \"{{packageName}}:\")].$match($, /{{packageName}}:([0-9]+)/).{ \"version\": groups[0] }], \"sourceUrl\": \"https://github.com/awslabs/aws-lambda-web-adapter\", \"homepage\": \"https://github.com/awslabs/aws-lambda-web-adapter#readme\" }"
+      ]
+    }
+  },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Lambda Web Adapter layer version in Terraform",
+      "managerFilePatterns": [
+        "/(^|/)terraform/variables\\.tf$/"
+      ],
+      "matchStrings": [
+        "#\\s*renovate:\\s*datasource=(?<datasource>\\S+)\\s+depName=(?<depName>\\S+)\\s+default\\s*=\\s*(?<currentValue>\\d+)"
+      ],
+      "versioningTemplate": "loose"
+    }
+  ],
+  "packageRules": [
+    {
+      "matchDatasources": [
+        "custom.lwa-layer"
+      ],
+      "commitMessageTopic": "Lambda Web Adapter layer ({{depName}})"
+    }
   ]
 }

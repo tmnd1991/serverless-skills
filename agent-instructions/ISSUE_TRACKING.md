@@ -10,9 +10,10 @@ The project tracks work in GitHub Issues on this repository.
 
 ## Dependency updates
 
-- Once PR #1 merges, Renovate opens pull requests for dependency updates on `renovate/*` branches.
-  Then do not open issues or manual pull requests for updates that Renovate handles.
-- Until then, update dependencies by hand through a normal pull request.
-
-<!-- TODO(owner): Renovate is not active yet. Its onboarding pull request #1 ("Configure Renovate", adds `renovate.json`) is open. Update this section once it merges. -->
+- Renovate opens pull requests for dependency updates on `renovate/*` branches. Its config is `renovate.json`.
+- Do not open issues or manual pull requests for updates that Renovate handles.
+- Renovate covers Cargo crates, GitHub Actions, the Rust toolchain, Terraform providers and the
+  Lambda Web Adapter layer version (`lwa_layer_version` default in `terraform/variables.tf`).
+  The layer version is read from the layer ARNs in the LWA README through a custom datasource.
+- Update a dependency that Renovate does not cover by hand through a normal pull request.
 <!-- TODO(owner): no issue templates, milestones or project boards exist. Add them here if the team adopts them. -->
