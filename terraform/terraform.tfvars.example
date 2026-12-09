@@ -1,5 +1,7 @@
-region            = "eu-west-1"
-lwa_layer_version = 30 # check https://github.com/awslabs/aws-lambda-web-adapter#readme
+region = "eu-west-1"
+
+# Optional: pin the LWA arm64 layer version (default in variables.tf, kept current by Renovate).
+# lwa_layer_version = 30
 
 # Optional: seconds a signed skill download URL stays valid (default 300).
 # bundle_url_ttl_secs = 300

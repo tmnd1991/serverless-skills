@@ -118,15 +118,16 @@ pinned nixpkgs with cargo-lambda, Zig and rustup; `rust-toolchain.toml` adds the
 
 ## Deploy
 
-1. Look up the current **arm64 LWA layer version** in the
-   [LWA README](https://github.com/awslabs/aws-lambda-web-adapter#readme). The ARN looks like
-   `arn:aws:lambda:<region>:753240598075:layer:LambdaAdapterLayerArm64:<version>`. The version
-   was `30` as of November 2026.
+1. The **arm64 LWA layer version** comes from the `lwa_layer_version` default in
+   `terraform/variables.tf`. Renovate opens a pull request when the
+   [LWA README](https://github.com/awslabs/aws-lambda-web-adapter#readme) lists a newer
+   `arn:aws:lambda:<region>:753240598075:layer:LambdaAdapterLayerArm64:<version>`.
+   Set `lwa_layer_version` in `terraform.tfvars` only to pin another version.
 2. Configure and apply:
 
 ```bash
 cd terraform
-cp terraform.tfvars.example terraform.tfvars   # set region and lwa_layer_version
+cp terraform.tfvars.example terraform.tfvars   # set region
 terraform init -backend-config=s3.tfbackend   # see State
 terraform plan
 terraform apply

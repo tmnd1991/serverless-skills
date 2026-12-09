@@ -14,9 +14,12 @@ variable "lwa_layer_version" {
   description = <<-EOT
     Version of the AWS Lambda Web Adapter arm64 layer
     (arn:aws:lambda:<region>:753240598075:layer:LambdaAdapterLayerArm64:<version>).
-    Check the current one in https://github.com/awslabs/aws-lambda-web-adapter#readme.
+    Renovate keeps the default at the version in
+    https://github.com/awslabs/aws-lambda-web-adapter#readme (see renovate.json).
   EOT
   type        = number
+  # renovate: datasource=custom.lwa-layer depName=LambdaAdapterLayerArm64
+  default = 30
 }
 
 variable "dist_dir" {
