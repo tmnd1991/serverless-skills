@@ -28,7 +28,8 @@ pub struct EntraConfig {
     pub client_id: String,
     /// App role that must appear in the `roles` claim.
     pub required_role: String,
-    /// Scope advertised to clients in the OAuth metadata.
+    /// Scope advertised to clients in the OAuth metadata. The metadata also
+    /// lists `offline_access`; this field holds only the configured value.
     pub scope: String,
 }
 

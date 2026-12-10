@@ -55,7 +55,7 @@ Client ──HTTPS──▶ Function URL (auth NONE, BUFFERED)
 | `ENTRA_TENANT_ID` | unset | Entra ID tenant GUID. The server derives the issuer, JWKS, authorize and token URLs from it. |
 | `ENTRA_CLIENT_ID` | unset | Client ID (GUID) of the API app registration. Tokens must have it as `aud`. |
 | `ENTRA_REQUIRED_ROLE` | unset | App role value that tokens must carry in `roles`, e.g. `Skills.Reader`. |
-| `ENTRA_SCOPE` | unset | Scope advertised to clients, e.g. `api://<client id>/skills.read`. |
+| `ENTRA_SCOPE` | unset | Scope advertised to clients, e.g. `api://<client id>/skills.read`. The server also advertises `offline_access`, so clients get a refresh token. |
 | `BUNDLE_SIGNING_KEY` | required | HMAC key for the skill download URLs (see [Skills with files](#skills-with-files)). At least 32 bytes. Unset, empty or too short: the server refuses to start and names the variable. |
 | `BUNDLE_URL_TTL_SECS` | `300` | Seconds a signed download URL stays valid. Must be above 0. |
 | `SKILLS_DIR` | `./skills` | Bundled mode: skills root. It is `/var/task/skills` on Lambda. |
@@ -401,6 +401,13 @@ Claude Code opens the browser for the Entra login on first use. After a failed l
 it can keep the old OAuth endpoints for the same server name. Re-add the server under a new name
 to test metadata changes
 ([fact](docs/facts/claude-code/claude-code-caches-oauth-endpoints-per-server-name.md)).
+
+The metadata lists `offline_access`, so the client gets a refresh token and renews the access
+token without a browser login
+([fact](docs/facts/entra-id/entra-issues-refresh-token-only-with-offline-access.md)).
+A client logged in before the server advertised `offline_access` holds no refresh token: it logs
+in once more when its access token expires. A Conditional Access sign-in frequency policy can
+still force a new login; the server cannot change that.
 
 How `/mcp` checks a token:
 - A token equal to the static token (constant-time compare) passes.
