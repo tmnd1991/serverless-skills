@@ -8,7 +8,7 @@ locals {
     SKILLS_S3_URI          = "s3://${local.skills_bucket}/${var.skills_key}"
     SKILLS_REFRESH_SECS    = tostring(var.skills_refresh_secs)
     SKILLS_REFRESH_WAIT_MS = tostring(var.skills_refresh_wait_ms)
-    }, { for k, v in { SKILLS_MAX_MB = var.skills_max_mb } : k => tostring(v) if v != null }) : tomap({
+    }, var.skills_max_mb == null ? {} : { SKILLS_MAX_MB = tostring(var.skills_max_mb) }) : tomap({
     SKILLS_DIR = "/var/task/skills"
   })
   # Only the entra_* variables that are set; the server rejects a partial set.

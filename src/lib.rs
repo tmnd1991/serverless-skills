@@ -49,7 +49,7 @@ pub use crate::bundle::{BundleConfig, SigningKey};
 pub use crate::entra::EntraConfig;
 use crate::filter::{SkillFilter, Visible};
 use crate::http::base_url;
-pub use crate::source::{BoxFuture, S3Source, SkillSource, UnpackLimit};
+pub use crate::source::{BoxFuture, S3Source, SkillSource};
 
 /// Git commit the binary was built from (`GIT_SHA` at compile time, set by
 /// `scripts/build.sh`), or `"unknown"`.

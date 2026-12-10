@@ -199,19 +199,13 @@ still serves, so for a moment memory holds both. Measured with rmcp 3.13:
 
 The server, the runtime and the Lambda Web Adapter add about 40 MB. So the peak is about
 2.6 × the file size + 40 MB. The default `SKILLS_MAX_MB` (30% of memory) keeps that peak under
-`memory_size`:
-
-| `memory_size` | Default `SKILLS_MAX_MB` |
-|---|---|
-| 256 MB | 76 |
-| 512 MB | 153 |
-| 1024 MB | 307 |
+`memory_size`: 256 MB gives 76, and 1024 MB gives 307.
 
 If a publish is refused, raise `memory_size`. The limit follows it. Set `skills_max_mb` only to
 override the 30% rule. rmcp also skips any single skill over 16 MB or 512 files.
 
 `/tmp` holds the downloaded tarball, the old tree and the new tree during a refresh. The default
-512 MB of ephemeral storage is enough for the 1024 MB row.
+512 MB of ephemeral storage is enough up to 1024 MB.
 
 To publish from a separate skills repo, run the same upload in CI. For example, in GitHub
 Actions, with credentials allowed to `s3:PutObject`:

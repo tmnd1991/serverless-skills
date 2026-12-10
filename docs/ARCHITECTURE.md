@@ -154,7 +154,7 @@ Lambda runs.
 | `src/bundle.rs` | `SigningKey` and `BundleConfig`, URL signing and checking, the open `/bundle/{name}` route and its `tar.gz`, the block appended to `SKILL.md` and the text of `bundle://<name>`. | Reads file bytes and permission bits from `skills_root`; the catalog decides which files exist. |
 | `src/http.rs` | `base_url`: builds `<base>` from `X-Forwarded-Proto` (default `http`) and `Host`. | Shared by `lib.rs` and `oauth.rs`. |
 | `src/filter.rs` | `SkillFilter` parses `?skills=` globs (`!` excludes). `Visible` decides which skills and URIs a request may see. Invalid pattern → `-32602`. | Pure logic, no I/O. Narrows visibility only; it is not access control. |
-| `src/source.rs` | `SkillSource` trait, `S3Source` and `UnpackLimit`. Streams the tarball to a file in `/tmp`, unpacks it safely into a staging dir, then swaps it in for the root. Refuses a tarball whose regular files exceed `UnpackLimit`. | Extension point for new skill sources: implement `SkillSource` (`root`, `fetch(etag)`). Knows nothing about MCP. |
+| `src/source.rs` | `SkillSource` trait and `S3Source`. Streams the tarball to a file in `/tmp`, unpacks it safely into a staging dir, then swaps it in for the root. Refuses a tarball whose regular files exceed `SKILLS_MAX_MB`. | Extension point for new skill sources: implement `SkillSource` (`root`, `fetch(etag)`). Knows nothing about MCP. |
 | `tests/http.rs` | Starts the real router on a random port. Checks open routes, static and Entra auth against a fake Entra server (JWKS and token endpoint), the OAuth routes, `skills/list`, `resources/read` and the filter. Signs tokens with the test-only keys in `tests/fixtures/entra/`. | Uses the public library API only. |
 
 Middleware order on `/mcp`: `require_auth` runs first, then `refresh` (S3 mode with `SKILLS_REFRESH_SECS` > 0), then
@@ -307,9 +307,8 @@ flowchart TB
 - A refresh is capped at `2 × SKILLS_FETCH_TIMEOUT_SECS`. A request waits at most
   `SKILLS_REFRESH_WAIT_MS` for it, then is served with the current skills.
 - Unpacking goes to a staging dir and is swapped in only on success.
-- Memory: a refresh holds the old and the new catalog, about 2.6 × the file size, plus about
-  40 MB for the process and LWA. `SKILLS_MAX_MB` (default 30% of `memory_size`) refuses a
-  tarball that would not fit, instead of an out-of-memory kill (README § Skill set size).
+- Memory: `SKILLS_MAX_MB` (default 30% of `memory_size`) refuses a tarball that would not fit
+  twice in memory, instead of an out-of-memory kill (README § Skill set size).
 - Cold start in S3 mode fails if the tarball cannot be fetched: the process exits before it
   listens and the request gets a 5xx. This is accepted. Lambda keeps no failed init, so the next
   request runs a fresh cold start, and the first one after the tarball is published (or S3 is
