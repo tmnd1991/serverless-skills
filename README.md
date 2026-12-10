@@ -402,6 +402,13 @@ it can keep the old OAuth endpoints for the same server name. Re-add the server 
 to test metadata changes
 ([fact](docs/facts/claude-code/claude-code-caches-oauth-endpoints-per-server-name.md)).
 
+The metadata lists `offline_access`, so the client gets a refresh token and renews the access
+token without a browser login
+([fact](docs/facts/entra-id/entra-issues-refresh-token-only-with-offline-access.md)).
+A client logged in before the server advertised `offline_access` holds no refresh token: it logs
+in once more when its access token expires. A Conditional Access sign-in frequency policy can
+still force a new login; the server cannot change that.
+
 How `/mcp` checks a token:
 - A token equal to the static token (constant-time compare) passes.
 - Otherwise the token must be an RS256 JWT signed by a key from the tenant JWKS, with exact
