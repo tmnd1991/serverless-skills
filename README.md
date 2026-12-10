@@ -35,7 +35,7 @@ Client ──HTTPS──▶ Function URL (auth NONE, BUFFERED)
 | `src/oauth.rs` | OAuth discovery metadata and the stateless authorize/token pass-through to Entra |
 | `src/bundle.rs` | Signed `/bundle/{name}` URLs, the skill `tar.gz`, and the text that points the agent to them |
 | `src/http.rs` | `base_url`: the public URL of the server, from the request headers |
-| `src/source.rs` | `S3Source`: downloads `skills.tar.gz` and unpacks it safely under `/tmp` |
+| `src/source.rs` | `S3Source`: streams `skills.tar.gz` and unpacks it safely under `/tmp` |
 | `src/main.rs` | Reads env vars, loads the catalog once, serves on `0.0.0.0:$PORT` |
 | `tests/http.rs` | Integration test: random port, checks auth (static and Entra against a fake Entra server), `skills/list` and `resources/read` |
 | `tests/bundle.rs` | Integration test of the signed bundle download and the `SKILL.md` block |
@@ -63,6 +63,7 @@ Client ──HTTPS──▶ Function URL (auth NONE, BUFFERED)
 | `SKILLS_REFRESH_SECS` | `60` | S3 mode: minimum seconds between update checks. `0` means cold start only. |
 | `SKILLS_REFRESH_WAIT_MS` | `300` | S3 mode: how long a request waits for a running update before it is served with the current skills. |
 | `SKILLS_FETCH_TIMEOUT_SECS` | `5` | S3 mode: S3 connect/read timeout. A whole refresh is capped at twice this. |
+| `SKILLS_MAX_MB` | 30% of memory | S3 mode: most MB of files a skills tarball may unpack to. Unset, it is 30% of `AWS_LAMBDA_FUNCTION_MEMORY_SIZE` (76 at 256 MB), or no limit outside Lambda. Must be above 0. See [Skill set size](#skill-set-size). |
 | `PORT` | `8080` | Listen port. |
 | `MCP_ALLOWED_HOSTS` | loopback | `Host` header allowlist used by rmcp against DNS rebinding. Unset means `localhost`/`127.0.0.1`/`::1`, `*` means any host, or give a comma-separated list. |
 | `RUST_LOG` | `info,rmcp=warn` | Log filter. Logs are JSON on stdout. |
@@ -166,8 +167,8 @@ tar -czf - -C skills . | aws s3 cp - "$(terraform -chdir=terraform output -raw s
 ```
 
 How updates reach the function:
-- **Cold start:** the function downloads the tarball and unpacks it to `/tmp/skills`. The
-  catalog is held in memory.
+- **Cold start:** the function streams the tarball from S3 and unpacks it to
+  `/tmp/skills`. The catalog is held in memory.
 - **Warm:** there is no timer, because Lambda freezes between invocations, and an idle function
   makes no S3 calls. On an authenticated `/mcp` request, if `SKILLS_REFRESH_SECS` have passed
   since the last check, the function starts a background task. The task does a conditional
@@ -181,7 +182,31 @@ How updates reach the function:
   serving. The next check is one interval later.
 - **Unpacking:** only regular files and directories are extracted. Symlinks, hardlinks and paths
   that escape the root are skipped.
+- **Size limit:** a tarball whose files add up to more than `SKILLS_MAX_MB` is refused. On a warm
+  instance the old skills keep serving and the refusal is logged as `skills refresh failed`. At
+  cold start the function does not start. See [Skill set size](#skill-set-size).
 - **Rollback:** restore a previous version of the object in S3. The bucket keeps versions.
+
+#### Skill set size
+
+The catalog holds every skill file in memory. A refresh builds the new catalog while the old one
+still serves, so for a moment memory holds both. Measured with rmcp 3.13:
+
+| Skill set | Files | Catalog in memory | Peak during a refresh |
+|---|---|---|---|
+| 1,000 skills of 25 KB | 25 MB | 32 MB | 63 MB |
+| 100 skills of 1 MB | 100 MB | 98 MB | 195 MB |
+
+The server, the runtime and the Lambda Web Adapter add about 40 MB. So the peak is about
+2.6 × the file size + 40 MB. The default `SKILLS_MAX_MB` (30% of memory) keeps that peak under
+`memory_size`: 256 MB gives 76, and 1024 MB gives 307.
+
+If a publish is refused, raise `memory_size`. The limit follows it. Set `skills_max_mb` only to
+override the 30% rule. rmcp also skips any single skill over 16 MB or 512 files.
+
+The tarball is unpacked straight from the S3 stream, so `/tmp` holds only the old and the new
+tree during a refresh: about 2 × the limit. Terraform sets the function's ephemeral storage to
+`max(512, 2 × limit + 64)` MB (capped at Lambda's 10240 MB), so the limit always fits.
 
 To publish from a separate skills repo, run the same upload in CI. For example, in GitHub
 Actions, with credentials allowed to `s3:PutObject`:

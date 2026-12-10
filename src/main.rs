@@ -38,7 +38,8 @@ async fn main() -> anyhow::Result<()> {
             let refresh_secs = env_u64(env_nonempty, "SKILLS_REFRESH_SECS", 60)?;
             let refresh_wait =
                 Duration::from_millis(env_u64(env_nonempty, "SKILLS_REFRESH_WAIT_MS", 300)?);
-            let source = S3Source::new(&uri, skills_root.clone(), fetch_timeout).await?;
+            let max_bytes = max_skills_bytes(env_nonempty)?;
+            let source = S3Source::new(&uri, skills_root.clone(), fetch_timeout, max_bytes).await?;
             let etag = source
                 .fetch(None)
                 .await
@@ -92,6 +93,21 @@ async fn main() -> anyhow::Result<()> {
 /// Where the S3 source unpacks the skills on Lambda.
 const S3_SKILLS_DIR: &str = "/tmp/skills";
 const DEFAULT_BUNDLE_URL_TTL_SECS: u64 = 300;
+
+/// Most bytes a skills tarball may unpack to, from `SKILLS_MAX_MB`. Unset, it
+/// is 30% of `AWS_LAMBDA_FUNCTION_MEMORY_SIZE`: a reload holds two catalogs of
+/// about 1.0 to 1.3 times the file bytes each, plus about 40 MB for the
+/// server and the Lambda Web Adapter. Outside Lambda, with neither variable
+/// set, there is no limit.
+fn max_skills_bytes(var: impl Fn(&str) -> Option<String>) -> anyhow::Result<u64> {
+    let mib = match (var("SKILLS_MAX_MB"), var("AWS_LAMBDA_FUNCTION_MEMORY_SIZE")) {
+        (Some(_), _) => env_u64(&var, "SKILLS_MAX_MB", 0)?,
+        (None, Some(_)) => env_u64(&var, "AWS_LAMBDA_FUNCTION_MEMORY_SIZE", 0)? * 3 / 10,
+        (None, None) => return Ok(u64::MAX),
+    };
+    anyhow::ensure!(mib > 0, "SKILLS_MAX_MB must be above 0");
+    Ok(mib.saturating_mul(1024 * 1024))
+}
 
 /// Build [`BundleConfig`] from `BUNDLE_SIGNING_KEY` (required) and
 /// `BUNDLE_URL_TTL_SECS`, read via `var`.
@@ -291,6 +307,39 @@ mod tests {
                 .unwrap_err()
                 .to_string();
             assert!(err.contains("BUNDLE_URL_TTL_SECS"), "{ttl}: {err}");
+        }
+    }
+
+    #[test]
+    fn max_skills_bytes_defaults_to_30_percent_of_lambda_memory() {
+        let vars = [("AWS_LAMBDA_FUNCTION_MEMORY_SIZE", "256")];
+        assert_eq!(max_skills_bytes(env(&vars)).unwrap(), 76 << 20);
+        let vars = [("AWS_LAMBDA_FUNCTION_MEMORY_SIZE", "1024")];
+        assert_eq!(max_skills_bytes(env(&vars)).unwrap(), 307 << 20);
+    }
+
+    #[test]
+    fn max_skills_bytes_is_unlimited_outside_lambda() {
+        assert_eq!(max_skills_bytes(env(&[])).unwrap(), u64::MAX);
+    }
+
+    #[test]
+    fn max_skills_bytes_is_overridden_by_skills_max_mb() {
+        let vars = [
+            ("AWS_LAMBDA_FUNCTION_MEMORY_SIZE", "1024"),
+            ("SKILLS_MAX_MB", "50"),
+        ];
+        assert_eq!(max_skills_bytes(env(&vars)).unwrap(), 50 << 20);
+    }
+
+    #[test]
+    fn max_skills_bytes_must_be_a_positive_integer() {
+        for max in ["0", "abc", "-1"] {
+            let err = format!(
+                "{:#}",
+                max_skills_bytes(env(&[("SKILLS_MAX_MB", max)])).unwrap_err()
+            );
+            assert!(err.contains("SKILLS_MAX_MB"), "{max}: {err}");
         }
     }
 

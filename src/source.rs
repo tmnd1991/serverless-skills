@@ -1,9 +1,9 @@
-//! Remote skill sources: a `skills.tar.gz` in S3, unpacked under `/tmp`.
+//! Remote skill sources: a `skills.tar.gz` in S3, streamed and unpacked under `/tmp`.
 
 use std::{
     fs,
     future::Future,
-    io,
+    io::{self, Read},
     path::{Path, PathBuf},
     pin::Pin,
     sync::atomic::{AtomicU64, Ordering},
@@ -11,9 +11,11 @@ use std::{
 };
 
 use anyhow::Context;
-use aws_sdk_s3::Client;
+use aws_sdk_s3::{Client, primitives::ByteStream};
 use flate2::read::GzDecoder;
 use tar::EntryType;
+
+const MIB: u64 = 1024 * 1024;
 
 /// Boxed `Send` future, so [`SkillSource`] can be used as `dyn`.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -34,12 +36,21 @@ pub struct S3Source {
     bucket: String,
     key: String,
     root: PathBuf,
+    /// Most bytes of regular files a tarball may unpack to. The catalog holds
+    /// them all in memory, twice during a reload.
+    max_bytes: u64,
 }
 
 impl S3Source {
     /// Parse `uri` and build an S3 client whose calls time out after `timeout`.
-    /// AWS region and credentials come from the standard AWS environment.
-    pub async fn new(uri: &str, root: PathBuf, timeout: Duration) -> anyhow::Result<Self> {
+    /// A tarball unpacking to more than `max_bytes` is refused. AWS region and
+    /// credentials come from the standard AWS environment.
+    pub async fn new(
+        uri: &str,
+        root: PathBuf,
+        timeout: Duration,
+        max_bytes: u64,
+    ) -> anyhow::Result<Self> {
         let (bucket, key) = uri
             .strip_prefix("s3://")
             .and_then(|rest| rest.split_once('/'))
@@ -56,6 +67,7 @@ impl S3Source {
             bucket: bucket.into(),
             key: key.into(),
             root,
+            max_bytes,
         })
     }
 }
@@ -89,27 +101,67 @@ impl SkillSource for S3Source {
                 .e_tag()
                 .context("GetObject returned no ETag")?
                 .to_owned();
-            let bytes = resp.body.collect().await?.into_bytes();
+            // Unpack straight from the response stream: no tarball on disk, so
+            // `/tmp` holds at most the old and the new tree.
+            let reader = BodyReader {
+                body: resp.body,
+                handle: tokio::runtime::Handle::current(),
+                chunk: Vec::new(),
+                pos: 0,
+            };
             let root = self.root.clone();
-            tokio::task::spawn_blocking(move || install(&bytes, &root)).await??;
+            let max_bytes = self.max_bytes;
+            tokio::task::spawn_blocking(move || install(reader, &root, max_bytes)).await??;
             Ok(Some(etag))
         })
     }
 }
 
-/// Unpack a `.tar.gz` into a fresh staging dir, then swap it in for `root`.
-fn install(archive: &[u8], root: &Path) -> anyhow::Result<()> {
+/// A path next to `root`, unique to this process and call.
+fn sibling(root: &Path, kind: &str) -> PathBuf {
     static SEQ: AtomicU64 = AtomicU64::new(0);
-    let staging = root.with_file_name(format!(
-        "{}.staging-{}-{}",
+    root.with_file_name(format!(
+        "{}.{kind}-{}-{}",
         root.file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("skills"),
         std::process::id(),
         SEQ.fetch_add(1, Ordering::Relaxed),
-    ));
+    ))
+}
+
+/// Blocking [`Read`] over an S3 response body. Only used on a blocking thread.
+struct BodyReader {
+    body: ByteStream,
+    handle: tokio::runtime::Handle,
+    chunk: Vec<u8>,
+    pos: usize,
+}
+
+impl Read for BodyReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        while self.pos >= self.chunk.len() {
+            match self.handle.block_on(self.body.try_next()) {
+                Ok(Some(next)) => {
+                    self.chunk = next.to_vec();
+                    self.pos = 0;
+                }
+                Ok(None) => return Ok(0),
+                Err(e) => return Err(io::Error::other(e)),
+            }
+        }
+        let n = buf.len().min(self.chunk.len() - self.pos);
+        buf[..n].copy_from_slice(&self.chunk[self.pos..self.pos + n]);
+        self.pos += n;
+        Ok(n)
+    }
+}
+
+/// Unpack a `.tar.gz` into a fresh staging dir, then swap it in for `root`.
+fn install(archive: impl Read, root: &Path, max_bytes: u64) -> anyhow::Result<()> {
+    let staging = sibling(root, "staging");
     fs::create_dir_all(&staging)?;
-    let swap = unpack(archive, &staging).and_then(|()| {
+    let swap = unpack(archive, &staging, max_bytes).and_then(|()| {
         match fs::remove_dir_all(root) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
             _ => {}
@@ -123,15 +175,23 @@ fn install(archive: &[u8], root: &Path) -> anyhow::Result<()> {
 }
 
 /// Extract regular files and directories only. `unpack_in` already refuses
-/// entries that would land outside `dest` (`..`, absolute paths).
-fn unpack(archive: &[u8], dest: &Path) -> anyhow::Result<()> {
+/// entries that would land outside `dest` (`..`, absolute paths). Stops before
+/// the file that would take the total past `max_bytes`.
+fn unpack(archive: impl Read, dest: &Path, max_bytes: u64) -> anyhow::Result<()> {
     let mut tar = tar::Archive::new(GzDecoder::new(archive));
+    let mut total: u64 = 0;
     for entry in tar.entries()? {
         let mut entry = entry?;
-        if matches!(
-            entry.header().entry_type(),
-            EntryType::Regular | EntryType::Directory
-        ) {
+        let kind = entry.header().entry_type();
+        if kind == EntryType::Regular {
+            total = total.saturating_add(entry.size());
+            anyhow::ensure!(
+                total <= max_bytes,
+                "skills tarball unpacks to more than the limit of {} MiB",
+                max_bytes / MIB
+            );
+        }
+        if matches!(kind, EntryType::Regular | EntryType::Directory) {
             entry.unpack_in(dest)?;
         }
     }
@@ -149,6 +209,49 @@ mod tests {
         h.set_size(size);
         h.set_mode(0o644);
         h
+    }
+
+    /// One `skill-<i>/SKILL.md` of `size` bytes for each entry of `sizes`.
+    fn archive_of(sizes: &[usize]) -> Vec<u8> {
+        let mut b = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
+        for (i, &size) in sizes.iter().enumerate() {
+            let body = vec![b'x'; size];
+            b.append_data(
+                &mut header(EntryType::Regular, u64::try_from(size).unwrap()),
+                format!("skill-{i}/SKILL.md"),
+                &body[..],
+            )
+            .unwrap();
+        }
+        b.into_inner().unwrap().finish().unwrap()
+    }
+
+    #[test]
+    fn install_refuses_a_tarball_over_the_limit_and_keeps_the_old_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("skills");
+        fs::create_dir_all(root.join("old")).unwrap();
+        let half = 512 * 1024 + 1;
+
+        let err = install(&archive_of(&[half, half])[..], &root, MIB).unwrap_err();
+
+        assert!(format!("{err:#}").contains("limit of 1 MiB"), "{err:#}");
+        assert!(root.join("old").is_dir(), "old skills replaced");
+        let names: Vec<_> = fs::read_dir(tmp.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["skills"], "staging dir left behind");
+    }
+
+    #[test]
+    fn install_accepts_a_tarball_exactly_at_the_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("skills");
+
+        install(&archive_of(&[512 * 1024, 512 * 1024])[..], &root, MIB).unwrap();
+
+        assert!(root.join("skill-1/SKILL.md").is_file());
     }
 
     fn archive() -> Vec<u8> {
@@ -178,7 +281,7 @@ mod tests {
         let root = tmp.path().join("skills");
         fs::create_dir_all(root.join("stale")).unwrap();
 
-        install(&archive(), &root).unwrap();
+        install(&archive()[..], &root, MIB).unwrap();
 
         assert!(root.join("hello/SKILL.md").is_file());
         assert!(!root.join("stale").exists());
