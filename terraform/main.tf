@@ -4,13 +4,12 @@ locals {
   lwa_layer_arn = "arn:aws:lambda:${var.region}:753240598075:layer:LambdaAdapterLayerArm64:${var.lwa_layer_version}"
   skills_s3     = var.skills_source == "s3"
   skills_bucket = coalesce(var.skills_bucket, "${var.function_name}-skills-${data.aws_caller_identity.current.account_id}")
-  skills_env = local.skills_s3 ? merge({
+  skills_s3_env = merge({
     SKILLS_S3_URI          = "s3://${local.skills_bucket}/${var.skills_key}"
     SKILLS_REFRESH_SECS    = tostring(var.skills_refresh_secs)
     SKILLS_REFRESH_WAIT_MS = tostring(var.skills_refresh_wait_ms)
-    }, var.skills_max_mb == null ? {} : { SKILLS_MAX_MB = tostring(var.skills_max_mb) }) : tomap({
-    SKILLS_DIR = "/var/task/skills"
-  })
+  }, var.skills_max_mb == null ? {} : { SKILLS_MAX_MB = tostring(var.skills_max_mb) })
+  skills_env = local.skills_s3 ? tomap(local.skills_s3_env) : tomap({ SKILLS_DIR = "/var/task/skills" })
   # Only the entra_* variables that are set; the server rejects a partial set.
   entra_env = { for k, v in {
     ENTRA_TENANT_ID     = var.entra_tenant_id
