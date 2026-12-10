@@ -54,7 +54,7 @@ async fn protected_resource(State(entra): State<Arc<Entra>>, headers: HeaderMap)
     Json(json!({
         "resource": format!("{base}/mcp"),
         "authorization_servers": [base],
-        "scopes_supported": [entra.config().scope],
+        "scopes_supported": scopes(&entra.config().scope),
         "bearer_methods_supported": ["header"],
     }))
 }
@@ -69,7 +69,7 @@ async fn authorization_server(State(entra): State<Arc<Entra>>, headers: HeaderMa
         "grant_types_supported": ["authorization_code", "refresh_token"],
         "code_challenge_methods_supported": ["S256"],
         "token_endpoint_auth_methods_supported": ["none"],
-        "scopes_supported": [entra.config().scope],
+        "scopes_supported": scopes(&entra.config().scope),
     }))
 }
 
@@ -114,6 +114,16 @@ async fn token(State(entra): State<Arc<Entra>>, body: Bytes) -> Response {
     response
 }
 
+/// The configured scopes plus `offline_access`, which makes Entra issue a
+/// refresh token, listed once.
+fn scopes(configured: &str) -> Vec<&str> {
+    let mut scopes: Vec<&str> = configured.split_whitespace().collect();
+    if !scopes.contains(&"offline_access") {
+        scopes.push("offline_access");
+    }
+    scopes
+}
+
 /// Drop every `resource` parameter from a query string or form body, keeping
 /// the other pairs byte for byte and in order.
 fn strip_resource(pairs: &str) -> String {
@@ -137,5 +147,15 @@ mod tests {
         assert_eq!(strip_resource("resource=x"), "");
         assert_eq!(strip_resource(""), "");
         assert_eq!(strip_resource("resources=x"), "resources=x");
+    }
+
+    #[test]
+    fn scopes_add_offline_access_once() {
+        assert_eq!(scopes("api://a/s"), ["api://a/s", "offline_access"]);
+        assert_eq!(scopes("offline_access"), ["offline_access"]);
+        assert_eq!(
+            scopes("api://a/s offline_access"),
+            ["api://a/s", "offline_access"]
+        );
     }
 }

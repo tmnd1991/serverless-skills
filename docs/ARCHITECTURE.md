@@ -262,7 +262,10 @@ flowchart TB
   and passes it as `MCP_BEARER_TOKEN`. Rotate with
   `terraform apply -replace=random_password.bearer`. Clients should read it from an env var
   (see README § Use it from a project), so config files hold no secret. Entra tokens are issued
-  and refreshed by Entra through the `/oauth/token` pass-through. The server stores no token and
+  and refreshed by Entra through the `/oauth/token` pass-through. The metadata `scopes_supported`
+  adds `offline_access` to `ENTRA_SCOPE`, so clients get a refresh token and log in once instead of
+  each hour ([fact](facts/entra-id/entra-issues-refresh-token-only-with-offline-access.md)). The
+  client keeps the refresh token. The server stores no token and
   holds no client secret; the client is a public client. Revoke Entra access by removing the
   user's role assignment; tokens already issued stay valid until `exp`.
 - **Bundle URLs:** `GET /bundle/{name}?exp=&sig=` has no bearer token, because the agent's shell

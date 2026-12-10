@@ -533,7 +533,7 @@ async fn protected_resource_metadata_is_served() {
             body["authorization_servers"],
             json!(["https://example.test"])
         );
-        assert_eq!(body["scopes_supported"], json!([SCOPE]));
+        assert_eq!(body["scopes_supported"], json!([SCOPE, "offline_access"]));
     }
 }
 
@@ -645,6 +645,7 @@ async fn authorization_server_metadata_is_served() {
     );
     assert_eq!(body["token_endpoint"], "https://example.test/oauth/token");
     assert_eq!(body["code_challenge_methods_supported"], json!(["S256"]));
+    assert_eq!(body["scopes_supported"], json!([SCOPE, "offline_access"]));
 }
 
 #[tokio::test]

@@ -11,3 +11,4 @@ Does not belong here: Claude Code behaviour (`../claude-code/`), setup steps (RE
 - [entra-login-works-through-resource-stripping-pass-through.md](entra-login-works-through-resource-stripping-pass-through.md) — the workaround that works, and the token claims it yields
 - [entra-app-role-value-cannot-equal-scope-value.md](entra-app-role-value-cannot-equal-scope-value.md) — "It contains duplicate value" when creating an app role
 - [entra-ignores-port-of-127-0-0-1-loopback-redirect-uri.md](entra-ignores-port-of-127-0-0-1-loopback-redirect-uri.md) — `AADSTS50011` from clients with a random loopback port
+- [entra-issues-refresh-token-only-with-offline-access.md](entra-issues-refresh-token-only-with-offline-access.md) — no `refresh_token`, so an hourly login, without `offline_access`
