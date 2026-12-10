@@ -93,17 +93,17 @@ async fn main() -> anyhow::Result<()> {
 /// Where the S3 source unpacks the skills on Lambda.
 const S3_SKILLS_DIR: &str = "/tmp/skills";
 const DEFAULT_BUNDLE_URL_TTL_SECS: u64 = 300;
-/// Memory assumed when `AWS_LAMBDA_FUNCTION_MEMORY_SIZE` is unset (local runs).
-const DEFAULT_MEMORY_MB: u64 = 256;
 
 /// Most bytes a skills tarball may unpack to, from `SKILLS_MAX_MB`. Unset, it
 /// is 30% of `AWS_LAMBDA_FUNCTION_MEMORY_SIZE`: a reload holds two catalogs of
 /// about 1.0 to 1.3 times the file bytes each, plus about 40 MB for the
-/// server and the Lambda Web Adapter.
+/// server and the Lambda Web Adapter. Outside Lambda, with neither variable
+/// set, there is no limit.
 fn max_skills_bytes(var: impl Fn(&str) -> Option<String>) -> anyhow::Result<u64> {
-    let mib = match var("SKILLS_MAX_MB") {
-        Some(_) => env_u64(&var, "SKILLS_MAX_MB", 0)?,
-        None => env_u64(&var, "AWS_LAMBDA_FUNCTION_MEMORY_SIZE", DEFAULT_MEMORY_MB)? * 3 / 10,
+    let mib = match (var("SKILLS_MAX_MB"), var("AWS_LAMBDA_FUNCTION_MEMORY_SIZE")) {
+        (Some(_), _) => env_u64(&var, "SKILLS_MAX_MB", 0)?,
+        (None, Some(_)) => env_u64(&var, "AWS_LAMBDA_FUNCTION_MEMORY_SIZE", 0)? * 3 / 10,
+        (None, None) => return Ok(u64::MAX),
     };
     anyhow::ensure!(mib > 0, "SKILLS_MAX_MB must be above 0");
     Ok(mib.saturating_mul(1024 * 1024))
@@ -312,9 +312,15 @@ mod tests {
 
     #[test]
     fn max_skills_bytes_defaults_to_30_percent_of_lambda_memory() {
-        assert_eq!(max_skills_bytes(env(&[])).unwrap(), 76 << 20);
+        let vars = [("AWS_LAMBDA_FUNCTION_MEMORY_SIZE", "256")];
+        assert_eq!(max_skills_bytes(env(&vars)).unwrap(), 76 << 20);
         let vars = [("AWS_LAMBDA_FUNCTION_MEMORY_SIZE", "1024")];
         assert_eq!(max_skills_bytes(env(&vars)).unwrap(), 307 << 20);
+    }
+
+    #[test]
+    fn max_skills_bytes_is_unlimited_outside_lambda() {
+        assert_eq!(max_skills_bytes(env(&[])).unwrap(), u64::MAX);
     }
 
     #[test]

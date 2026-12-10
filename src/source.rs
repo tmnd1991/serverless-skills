@@ -1,4 +1,4 @@
-//! Remote skill sources: a `skills.tar.gz` in S3, unpacked under `/tmp`.
+//! Remote skill sources: a `skills.tar.gz` in S3, streamed and unpacked under `/tmp`.
 
 use std::{
     fs,
@@ -11,10 +11,9 @@ use std::{
 };
 
 use anyhow::Context;
-use aws_sdk_s3::Client;
+use aws_sdk_s3::{Client, primitives::ByteStream};
 use flate2::read::GzDecoder;
 use tar::EntryType;
-use tokio::io::AsyncWriteExt;
 
 const MIB: u64 = 1024 * 1024;
 
@@ -102,25 +101,17 @@ impl SkillSource for S3Source {
                 .e_tag()
                 .context("GetObject returned no ETag")?
                 .to_owned();
-            // Stream to disk: the archive never sits in memory next to the catalog.
-            let download = Download(sibling(&self.root, "download"));
-            let mut file = tokio::fs::File::create(&download.0)
-                .await
-                .with_context(|| format!("create {}", download.0.display()))?;
-            let mut body = resp.body;
-            while let Some(chunk) = body.try_next().await? {
-                file.write_all(&chunk).await?;
-            }
-            file.flush().await?;
-            drop(file);
+            // Unpack straight from the response stream: no tarball on disk, so
+            // `/tmp` holds at most the old and the new tree.
+            let reader = BodyReader {
+                body: resp.body,
+                handle: tokio::runtime::Handle::current(),
+                chunk: Vec::new(),
+                pos: 0,
+            };
             let root = self.root.clone();
             let max_bytes = self.max_bytes;
-            tokio::task::spawn_blocking(move || {
-                let archive = fs::File::open(&download.0)
-                    .with_context(|| format!("open {}", download.0.display()))?;
-                install(io::BufReader::new(archive), &root, max_bytes)
-            })
-            .await??;
+            tokio::task::spawn_blocking(move || install(reader, &root, max_bytes)).await??;
             Ok(Some(etag))
         })
     }
@@ -139,13 +130,30 @@ fn sibling(root: &Path, kind: &str) -> PathBuf {
     ))
 }
 
-/// The downloaded archive, deleted on drop, so a failed or cancelled refresh
-/// leaves nothing in `/tmp`.
-struct Download(PathBuf);
+/// Blocking [`Read`] over an S3 response body. Only used on a blocking thread.
+struct BodyReader {
+    body: ByteStream,
+    handle: tokio::runtime::Handle,
+    chunk: Vec<u8>,
+    pos: usize,
+}
 
-impl Drop for Download {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+impl Read for BodyReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        while self.pos >= self.chunk.len() {
+            match self.handle.block_on(self.body.try_next()) {
+                Ok(Some(next)) => {
+                    self.chunk = next.to_vec();
+                    self.pos = 0;
+                }
+                Ok(None) => return Ok(0),
+                Err(e) => return Err(io::Error::other(e)),
+            }
+        }
+        let n = buf.len().min(self.chunk.len() - self.pos);
+        buf[..n].copy_from_slice(&self.chunk[self.pos..self.pos + n]);
+        self.pos += n;
+        Ok(n)
     }
 }
 
@@ -176,7 +184,7 @@ fn unpack(archive: impl Read, dest: &Path, max_bytes: u64) -> anyhow::Result<()>
         let mut entry = entry?;
         let kind = entry.header().entry_type();
         if kind == EntryType::Regular {
-            total = total.saturating_add(entry.header().size()?);
+            total = total.saturating_add(entry.size());
             anyhow::ensure!(
                 total <= max_bytes,
                 "skills tarball unpacks to more than the limit of {} MiB",

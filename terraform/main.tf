@@ -9,7 +9,11 @@ locals {
     SKILLS_REFRESH_SECS    = tostring(var.skills_refresh_secs)
     SKILLS_REFRESH_WAIT_MS = tostring(var.skills_refresh_wait_ms)
   }, var.skills_max_mb == null ? {} : { SKILLS_MAX_MB = tostring(var.skills_max_mb) })
-  skills_env = local.skills_s3 ? tomap(local.skills_s3_env) : tomap({ SKILLS_DIR = "/var/task/skills" })
+  # Unpacked-size limit, as the server computes it (30% of memory unless overridden).
+  skills_limit_mb = coalesce(var.skills_max_mb, floor(var.memory_size * 3 / 10))
+  # A refresh holds the old and the new tree in /tmp. The tarball is streamed, not stored.
+  ephemeral_storage_mb = local.skills_s3 ? min(10240, max(512, 2 * ceil(local.skills_limit_mb) + 64)) : 512
+  skills_env           = local.skills_s3 ? tomap(local.skills_s3_env) : tomap({ SKILLS_DIR = "/var/task/skills" })
   # Only the entra_* variables that are set; the server rejects a partial set.
   entra_env = { for k, v in {
     ENTRA_TENANT_ID     = var.entra_tenant_id
@@ -129,6 +133,10 @@ resource "aws_lambda_function" "server" {
   timeout                        = var.timeout
   reserved_concurrent_executions = var.reserved_concurrency
   layers                         = [local.lwa_layer_arn]
+
+  ephemeral_storage {
+    size = local.ephemeral_storage_mb
+  }
 
   environment {
     variables = merge(local.skills_env, local.entra_env, {
