@@ -17,6 +17,7 @@ Write all docs in English.
 |---|---|
 | Read, add, update or retire documents (`docs/documents/`) or facts (`docs/facts/`) | `lab-knowledge-base` |
 | Record, update or supersede an architectural decision | `lab-architecture-decision-records` |
+| Change the website (`site/`) | `frontend-design`, then `web-design-guidelines` to review the result (both in `.claude/skills/`) |
 
 ## Subagents
 
@@ -28,6 +29,7 @@ Use a dedicated subagent for docs.
 |---|---|
 | `README.md` | User-facing entry point: what the server does, how to build, test and deploy it. |
 | `docs/ARCHITECTURE.md` | System structure, boundaries and contracts. |
+| `site/` | GitHub Pages website: static HTML, CSS and JS, no build step. `.github/workflows/pages.yml` publishes it on push to `main`. It restates README facts: update it in the same pull request when they change. |
 | `docs/documents/` | Document corpora. Index: [docs/documents/README.md](../docs/documents/README.md). |
 | `docs/facts/` | Verified hard facts. Index: [docs/facts/README.md](../docs/facts/README.md). |
 | `backlog/` | Plans from lab-plan-change (`YYYY-MM-DD-<slug>.md`). Done plans move to `backlog/done/`. Create both on first use (`mkdir -p`). |

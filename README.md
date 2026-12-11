@@ -54,6 +54,7 @@ Client ──HTTPS──▶ Function URL (auth NONE, BUFFERED)
 | `scripts/deploy.sh` | `build.sh` + `terraform apply` (never uploads skills), then prints `/version` |
 | `terraform/` | Lambda, IAM role, Function URL with its permissions, log group, token, optional skills bucket |
 | `terraform/bootstrap/` | One-time setup for CI: GitHub OIDC provider and deploy role, optional GitLab OIDC provider and skills publish role |
+| `site/` | GitHub Pages website (static, no build step), published by `.github/workflows/pages.yml` |
 
 ## Configuration (env vars)
 
