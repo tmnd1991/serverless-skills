@@ -1,10 +1,10 @@
 # Publishes site/ to GitHub Pages. No build step: the folder is the site.
 # One-time setup: Settings > Pages > Build and deployment > Source: GitHub Actions.
+# Temporary: deploys from pull requests. Switch to `push: branches: [main]` later.
 name: Pages
 
 on:
-  push:
-    branches: [main]
+  pull_request:
     paths:
       - "site/**"
       - ".github/workflows/pages.yml"
