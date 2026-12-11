@@ -50,6 +50,7 @@ Client ──HTTPS──▶ Function URL (auth NONE, BUFFERED)
 | `scripts/build.sh` | `cargo lambda build --release --arm64` → `dist/` (`bootstrap`, and `skills/` unless `--no-skills`) |
 | `scripts/deploy.sh` | `build.sh` + `terraform apply` (never uploads skills), then prints `/version` |
 | `terraform/` | Lambda, IAM role, Function URL with its permissions, log group, token, optional skills bucket |
+| `site/` | GitHub Pages website (static, no build step), published by `.github/workflows/pages.yml` |
 
 ## Configuration (env vars)
 
