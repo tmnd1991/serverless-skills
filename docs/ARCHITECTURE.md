@@ -275,8 +275,9 @@ flowchart TB
   and refreshed by Entra through the `/oauth/token` pass-through. The metadata `scopes_supported`
   adds `offline_access` to `ENTRA_SCOPE`, so clients get a refresh token and log in once instead of
   each hour ([fact](facts/entra-id/entra-issues-refresh-token-only-with-offline-access.md)). The
-  client keeps the refresh token. The server stores no token and
-  holds no client secret; the client is a public client. Revoke Entra access by removing the
+  client keeps the refresh token. ADR-0004 records why this approach stays
+  ([ADR](documents/architecture/adr/0004-keep-oauth-pass-through-for-entra-refresh.md)). The
+  server stores no token and holds no client secret; the client is a public client. Revoke Entra access by removing the
   user's role assignment; tokens already issued stay valid until `exp`.
 - **Bundle URLs:** `GET /bundle/{name}?exp=&sig=` has no bearer token, because the agent's shell
   does not hold it. `sig` is HMAC-SHA256 over `<name>\n<exp>` with `BUNDLE_SIGNING_KEY`
