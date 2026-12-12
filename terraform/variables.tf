@@ -68,9 +68,9 @@ variable "skills_keys" {
     condition = (
       length(var.skills_keys) <= 16 &&
       length(distinct(var.skills_keys)) == length(var.skills_keys) &&
-      alltrue([for key in var.skills_keys : length(trimspace(key)) > 0 && !strcontains(key, ",")])
+      alltrue([for key in var.skills_keys : length(key) > 0 && key == trimspace(key) && !strcontains(key, ",")])
     )
-    error_message = "skills_keys must hold at most 16 distinct, non-empty keys without commas."
+    error_message = "skills_keys must hold at most 16 distinct, non-empty keys without commas or surrounding spaces."
   }
 }
 

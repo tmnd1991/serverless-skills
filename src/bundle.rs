@@ -118,6 +118,10 @@ impl Bundles {
                     format!("{}/{}", dir.path, child.name)
                 };
                 if child.is_directory() {
+                    // A nested skill that skillset.yaml hides is not shipped.
+                    if set.roots.iter().any(|r| !r.member && r.uri == child.uri) {
+                        continue;
+                    }
                     dirs.push(Dir {
                         uri: child.uri,
                         path,

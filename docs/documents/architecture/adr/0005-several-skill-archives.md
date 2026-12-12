@@ -33,7 +33,7 @@ their meaning. The plural variables mean several-archive mode: every archive nee
 `skillset.yaml`, and its `name` is the skill set's identity.
 
 **What overlaps.** After filtering, two member skills of different archives overlap when their
-names are equal under NFKC and case folding (`NameKey`). rmcp requires a skill's name to equal
+names are equal after NFKC and lowercasing (`NameKey`). rmcp requires a skill's name to equal
 the last segment of its URI, so equal names cover equal URI paths. Member skill roots nested
 across archives (`skill://a` and `skill://a/b`) also overlap: the bundle of `a` would carry
 files that the URI `a/b` routes to another archive. Nesting inside one archive is unchanged.
@@ -50,10 +50,13 @@ Each version is unpacked into its own directory (`/tmp/skills/<slot>-<n>`). The 
 removed when the last holder of the snapshot is gone. This replaces the in-place
 `SkillCatalog::reload` and the `remove_dir_all` plus `rename` of the root.
 
-**Cold start.** All archives are fetched in parallel. A fetch failure leaves the archive
-pending. A content failure (corrupt tarball, invalid or missing manifest, no skills, duplicate
-inside, over the size limit) or an overlap among the archives that loaded stops the start. If
-nothing loads, the start fails, so the recovery by a fresh cold start still holds.
+**Cold start.** All archives are fetched and loaded in parallel. A failure to fetch or unpack
+(including a corrupt tarball or one over its share of the size limit) leaves the archive
+pending. A content failure after the unpack (invalid or missing manifest, no skills, duplicate
+inside), an overlap among the archives that loaded, or a total over the limit stops the start.
+If nothing loads, the start fails, so the recovery by a fresh cold start still holds.
+A refresh that times out does not cancel its fetches: an unpack runs on a blocking thread that
+cannot be stopped, so each fetch finishes and then removes its directory.
 
 **Refresh.** Each archive is fetched with its own ETag. Updates of served archives are checked
 together: all apply or none. Archives that were not served are then admitted one at a time in

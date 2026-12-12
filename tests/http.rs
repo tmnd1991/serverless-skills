@@ -397,7 +397,7 @@ async fn several_skillsets_are_served_together_and_selected_by_name() {
         pattern["error"]["message"]
             .as_str()
             .unwrap()
-            .contains("not a pattern"),
+            .contains("selected by its exact name"),
         "{pattern}"
     );
 
@@ -877,7 +877,7 @@ async fn unauthenticated_requests_never_refresh_skills() {
         },
         RefreshConfig {
             interval: Duration::ZERO,
-            wait: Duration::from_millis(100),
+            wait: Duration::from_secs(2),
             task_timeout: Duration::from_secs(1),
         },
     )

@@ -21,7 +21,7 @@ use std::{
 };
 
 use anyhow::Context;
-use tokio::{sync::watch, task::JoinSet, time::Instant};
+use tokio::{sync::watch, time::Instant};
 
 use crate::{
     catalog::{Catalog, DirGuard, Origin, Pending, Skillset, Snapshot},
@@ -265,7 +265,11 @@ async fn fetch_all(
     live: &[Arc<Skillset>],
 ) -> Vec<Archive> {
     let total = live.iter().fold(0u64, |sum, s| sum.saturating_add(s.bytes));
-    let mut tasks = JoinSet::new();
+    // Detached tasks, not a JoinSet: when a round times out, a fetch may be
+    // unpacking on a blocking thread that cannot be stopped. The task, and the
+    // guard it holds, must outlive that unpack, so the directory is removed
+    // after the last write, not before.
+    let mut tasks = Vec::with_capacity(sources.len());
     for (slot, source) in sources.iter().enumerate() {
         let current = live.iter().find(|s| s.slot == slot);
         let etag = current.and_then(|s| s.etag.clone());
@@ -277,21 +281,20 @@ async fn fetch_all(
         // Before the fetch, so a fetch that is cut off still leaves nothing behind.
         let guard = DirGuard(dest.clone());
         let source = source.clone();
-        tasks.spawn(async move {
+        tasks.push(tokio::spawn(async move {
             let outcome = source.fetch(etag, dest, budget).await;
             let id = source.id();
             let loaded = load(slot, id.clone(), guard, outcome).await;
             Archive { slot, id, loaded }
-        });
+        }));
     }
     let mut out = Vec::with_capacity(sources.len());
-    while let Some(joined) = tasks.join_next().await {
-        match joined {
+    for task in tasks {
+        match task.await {
             Ok(archive) => out.push(archive),
             Err(e) => tracing::error!(error = %e, "skill fetch task failed"),
         }
     }
-    out.sort_by_key(|a| a.slot);
     out
 }
 
@@ -538,7 +541,16 @@ mod tests {
                     // A fetch that is cut off half way through unpacking.
                     fs::create_dir_all(&dest).unwrap();
                     fs::write(dest.join("partial"), b"x").unwrap();
-                    std::future::pending::<()>().await;
+                    // Like S3Source: the unpack runs on a blocking thread
+                    // that a timeout cannot stop.
+                    let late = dest.clone();
+                    tokio::task::spawn_blocking(move || {
+                        std::thread::sleep(Duration::from_millis(300));
+                        fs::create_dir_all(&late).unwrap();
+                        fs::write(late.join("late"), b"x").unwrap();
+                    })
+                    .await
+                    .unwrap();
                 }
                 let v = self.version.lock().unwrap().clone();
                 if etag.as_deref() == Some(v.etag) {
@@ -709,7 +721,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_refresh_that_times_out_leaves_no_directory_behind() {
+    async fn a_refresh_that_times_out_leaves_no_directory_behind_after_the_fetch_ends() {
         let source = FakeSource::new("s", "v1", "", &["old"]);
         let tmp = tempfile::tempdir().unwrap();
         let work = tmp.path().join("skills");
@@ -732,7 +744,13 @@ mod tests {
         source.publish("v2", &["new"]);
         tokio::time::sleep(DUE * 3).await;
         refresher.maybe_refresh().await;
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        // The round has timed out; the fetch is still writing. Once it is done,
+        // only the served directory may remain.
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while fs::read_dir(&work).unwrap().count() != 1 && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(400)).await;
         assert_eq!(
             fs::read_dir(&work).unwrap().count(),
             1,
@@ -848,7 +866,6 @@ mod tests {
         // The clash is fixed in the live archive. The late archive is admitted.
         a.publish("v2", &["other"]);
         f.refresh().await;
-        f.refresh().await;
         assert_eq!(f.served(), ["other", "w", "w2", "x", "z"]);
         assert!(f.pending().is_empty());
     }
@@ -914,7 +931,6 @@ mod tests {
                 f.refresh().await;
                 assert_eq!(f.served(), ["m", "x", "y"], "the clash must not apply");
                 a.publish("v2", &["x"]);
-                f.refresh().await;
                 f.refresh().await;
             }
             assert_eq!(f.served(), ["m", "x", "y"], "drop_first={drop_first}");
