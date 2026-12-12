@@ -77,12 +77,11 @@ struct RefreshState {
     inflight: Option<watch::Receiver<bool>>,
 }
 
-/// One source's answer in a round.
-struct Fetch {
+/// One source's answer in a round, already loaded.
+struct Archive {
     slot: usize,
     id: String,
-    guard: DirGuard,
-    outcome: anyhow::Result<Fetched>,
+    loaded: Loaded,
 }
 
 /// Names directories so that no two versions share one.
@@ -108,9 +107,8 @@ impl Refresher {
         let fetched = fetch_all(&sources, &archives, &[]).await;
         let mut sets = Vec::new();
         let mut pending: Vec<Pending> = Vec::new();
-        for fetch in fetched {
-            let (slot, id) = (fetch.slot, fetch.id.clone());
-            match load(fetch).await {
+        for Archive { slot, id, loaded } in fetched {
+            match loaded {
                 Loaded::Set(set) => sets.push(Arc::new(*set)),
                 Loaded::Unfetched(error) => {
                     tracing::warn!(slot, archive = %id, %error, "skill archive not loaded yet");
@@ -201,9 +199,8 @@ impl Refresher {
 
         let mut updates = Vec::new();
         let mut errors: Vec<Pending> = Vec::new();
-        for fetch in fetched {
-            let (slot, id) = (fetch.slot, fetch.id.clone());
-            match load(fetch).await {
+        for Archive { slot, id, loaded } in fetched {
+            match loaded {
                 Loaded::Set(set) => updates.push(*set),
                 Loaded::Unfetched(error) => errors.push(Pending { slot, id, error }),
                 Loaded::Unchanged => {}
@@ -259,13 +256,14 @@ impl Refresher {
     }
 }
 
-/// Fetch every source at once. `live` holds the skill sets being served, whose
-/// versions are sent so an unchanged archive costs one `304`.
+/// Fetch and load every source at once, each archive as soon as its own fetch
+/// is done. `live` holds the skill sets being served, whose versions are sent
+/// so an unchanged archive costs one `304`.
 async fn fetch_all(
     sources: &[Arc<dyn SkillSource>],
     archives: &ArchiveConfig,
     live: &[Arc<Skillset>],
-) -> Vec<Fetch> {
+) -> Vec<Archive> {
     let total = live.iter().fold(0u64, |sum, s| sum.saturating_add(s.bytes));
     let mut tasks = JoinSet::new();
     for (slot, source) in sources.iter().enumerate() {
@@ -281,22 +279,19 @@ async fn fetch_all(
         let source = source.clone();
         tasks.spawn(async move {
             let outcome = source.fetch(etag, dest, budget).await;
-            Fetch {
-                slot,
-                id: source.id(),
-                guard,
-                outcome,
-            }
+            let id = source.id();
+            let loaded = load(slot, id.clone(), guard, outcome).await;
+            Archive { slot, id, loaded }
         });
     }
     let mut out = Vec::with_capacity(sources.len());
     while let Some(joined) = tasks.join_next().await {
         match joined {
-            Ok(fetch) => out.push(fetch),
+            Ok(archive) => out.push(archive),
             Err(e) => tracing::error!(error = %e, "skill fetch task failed"),
         }
     }
-    out.sort_by_key(|f| f.slot);
+    out.sort_by_key(|a| a.slot);
     out
 }
 
@@ -317,13 +312,12 @@ enum Loaded {
     Invalid(anyhow::Error),
 }
 
-async fn load(fetch: Fetch) -> Loaded {
-    let Fetch {
-        slot,
-        id,
-        guard,
-        outcome,
-    } = fetch;
+async fn load(
+    slot: usize,
+    id: String,
+    guard: DirGuard,
+    outcome: anyhow::Result<Fetched>,
+) -> Loaded {
     match outcome {
         Err(e) => Loaded::Unfetched(format!("{e:#}")),
         Ok(Fetched::Unchanged) => Loaded::Unchanged,
