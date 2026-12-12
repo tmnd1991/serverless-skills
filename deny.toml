@@ -25,6 +25,12 @@ allow = [
     "Zlib",
 ]
 
+# One crate only, so MPL-2.0 stays rejected everywhere else.
+# version-ranges is a build-time dependency of typify (build.rs); it is not linked into the binary.
+exceptions = [
+    { crate = "version-ranges", allow = ["MPL-2.0"] },
+]
+
 [licenses.private]
 # skills-server itself is `publish = false` and has no license field.
 ignore = true

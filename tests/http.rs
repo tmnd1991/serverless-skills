@@ -278,6 +278,69 @@ async fn skills_query_filters_every_method() {
     assert_eq!(bad["error"]["code"], -32602);
 }
 
+#[tokio::test]
+async fn skillset_manifest_hides_other_skills_and_query_narrows_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    for name in ["hello", "git-commit", "aws-lambda"] {
+        std::fs::create_dir_all(tmp.path().join(name)).unwrap();
+        std::fs::write(
+            tmp.path().join(name).join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: test\n---\n"),
+        )
+        .unwrap();
+    }
+    std::fs::write(
+        tmp.path().join("skillset.yaml"),
+        "manifestVersion: 1\nname: dev\nversion: 1.0.0\nskills:\n  - '*-*'\n",
+    )
+    .unwrap();
+    let base = spawn_server_at(tmp.path()).await;
+
+    let names = |body: &Value| -> Vec<String> {
+        let mut v: Vec<String> = body["result"]["skills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["frontmatter"]["name"].as_str().unwrap().into())
+            .collect();
+        v.sort();
+        v
+    };
+    assert_eq!(
+        names(&call(&base, "", "skills/list", json!({})).await),
+        ["aws-lambda", "git-commit"]
+    );
+    assert_eq!(
+        names(&call(&base, "?skills=git-*,hello", "skills/list", json!({})).await),
+        ["git-commit"]
+    );
+
+    let listed = call(&base, "", "resources/list", json!({})).await;
+    let mut uris: Vec<&str> = listed["result"]["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["uri"].as_str().unwrap())
+        .collect();
+    uris.sort();
+    assert_eq!(
+        uris,
+        ["skill://aws-lambda/SKILL.md", "skill://git-commit/SKILL.md"]
+    );
+
+    for (method, uri) in [
+        ("resources/read", "skill://hello/SKILL.md"),
+        ("skills/get", "skill://hello/SKILL.md"),
+        ("resources/directory/read", "skill://hello"),
+    ] {
+        let hidden = call(&base, "", method, json!({"uri": uri})).await;
+        assert!(
+            hidden["error"].is_object(),
+            "{method} {uri} leaked: {hidden}"
+        );
+    }
+}
+
 // --- Entra ID -----------------------------------------------------------------
 
 const KEY1_PEM: &[u8] = include_bytes!("fixtures/entra/key1.pem");

@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+[package.metadata.cargo-machete]
+# Used only by the code build.rs generates, which cargo-machete does not scan.
+ignored = ["json-serde", "regress"]
+
 [lib]
 name = "skills_server"
 path = "src/lib.rs"
@@ -25,12 +29,24 @@ aws-sdk-s3 = { version = "1.162.0", default-features = false, features = ["defau
 flate2 = "1.1.11"
 tar = { version = "0.4.46", default-features = false }
 globset = "0.4.22"
+yaml_serde = "0.10.7"
+# Needed by the code build.rs generates from schemas/skillset.v1.schema.json.
+regress = "0.12"
+json-serde = "1.1.1"
+serde_path_to_error = "0.1.20"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 jsonwebtoken = { version = "12", default-features = false, features = ["use_pem", "aws_lc_rs"] }
 hmac = "0.13"
 sha2 = "0.11"
+
+[build-dependencies]
+typify = { version = "0.11.0", default-features = false }
+schemars = "0.8.22"
+serde_json = "1"
+prettyplease = "0.2"
+syn = "2"
 
 [dev-dependencies]
 tempfile = "3.27.0"

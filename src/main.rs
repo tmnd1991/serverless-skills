@@ -45,7 +45,7 @@ async fn main() -> anyhow::Result<()> {
                 .await
                 .with_context(|| format!("fetching skills from {uri}"))?;
             let skills = load_catalog(source.root())?;
-            tracing::info!(skills = skills.skills().len(), %uri, ?etag, "skills catalog loaded");
+            tracing::info!(skills = skills.skill_count(), %uri, ?etag, "skills catalog loaded");
             // SKILLS_REFRESH_SECS=0 means cold start only: no refresher.
             let refresher = match refresh_secs {
                 0 => None,
@@ -65,7 +65,7 @@ async fn main() -> anyhow::Result<()> {
         None => {
             let skills = load_catalog(&skills_root)
                 .with_context(|| format!("loading skills from {}", skills_root.display()))?;
-            tracing::info!(skills = skills.skills().len(), dir = %skills_root.display(), "skills catalog loaded");
+            tracing::info!(skills = skills.skill_count(), dir = %skills_root.display(), "skills catalog loaded");
             (skills, None)
         }
     };
