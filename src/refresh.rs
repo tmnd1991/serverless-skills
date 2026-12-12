@@ -196,8 +196,8 @@ impl Refresher {
     /// One refresh: fetch, load, check, swap.
     async fn round(&self) {
         let snapshot = self.catalog.snapshot();
-        let live: Vec<Arc<Skillset>> = snapshot.sets.clone();
-        let fetched = fetch_all(&self.sources, &self.archives, &live).await;
+        let live = &snapshot.sets;
+        let fetched = fetch_all(&self.sources, &self.archives, live).await;
 
         let mut updates = Vec::new();
         let mut errors: Vec<Pending> = Vec::new();
@@ -214,7 +214,7 @@ impl Refresher {
                 }),
             }
         }
-        let merged = merge(&live, updates, &self.archives.limits());
+        let merged = merge(live, updates, &self.archives.limits());
         for rejection in merged.rejected {
             errors.push(Pending {
                 slot: rejection.slot,

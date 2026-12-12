@@ -8,6 +8,15 @@
 use percent_encoding::percent_decode_str;
 use unicode_normalization::UnicodeNormalization;
 
+/// Characters that make a skillset name unselectable by `skills=@<name>`:
+/// the token separator, the exclusion and selector markers, and glob syntax.
+const SELECTOR_UNSAFE: &[char] = &[',', '!', '@', '*', '?', '[', ']', '{', '}', '\\'];
+
+/// Whether `skills=@<name>` can select a skill set called `name` exactly.
+pub(crate) fn is_selectable(name: &str) -> bool {
+    !name.contains(|c: char| c.is_whitespace() || SELECTOR_UNSAFE.contains(&c))
+}
+
 /// A name in comparison form: NFKC, then lowercase.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct NameKey(String);
