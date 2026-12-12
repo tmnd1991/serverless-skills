@@ -3,14 +3,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>skills-server: serve Agent Skills over MCP from AWS Lambda</title>
-  <meta name="description" content="skills-server serves a folder of Agent Skills to Claude Code, GitHub Copilot and other MCP clients. It runs on AWS Lambda, deploys with Terraform, and accepts a bearer token or an Entra ID login.">
+  <title>skills-server: govern your team’s agent skills from one place</title>
+  <meta name="description" content="Publish agent skills once. Every Claude Code and GitHub Copilot user gets the update within about a minute, and you see which skills people use. Runs in your AWS account.">
   <meta name="theme-color" content="#20284d">
   <link rel="canonical" href="https://tmnd1991.github.io/serverless-skills/">
   <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
   <meta property="og:type" content="website">
-  <meta property="og:title" content="skills-server: a folder of skills, one MCP endpoint">
-  <meta property="og:description" content="Serve Agent Skills to Claude Code and GitHub Copilot from AWS Lambda, behind a bearer token or an Entra ID login.">
+  <meta property="og:title" content="skills-server: govern your team’s agent skills from one place">
+  <meta property="og:description" content="Publish once, every agent updated within about a minute, and real usage numbers per skill.">
   <meta property="og:url" content="https://tmnd1991.github.io/serverless-skills/">
   <meta property="og:image" content="https://tmnd1991.github.io/serverless-skills/assets/og.png">
   <meta property="og:image:width" content="1200">
@@ -28,8 +28,9 @@
     <div class="wrap site-header__inner">
       <a class="wordmark" href="./" translate="no">skills-<span>server</span></a>
       <nav class="site-nav" aria-label="Main">
+        <a class="nav-text" href="#why">Why</a>
         <a class="nav-text" href="#how">How it works</a>
-        <a class="nav-text" href="#configure">Configure</a>
+        <a class="nav-text" href="#configure">Connect</a>
         <a class="btn btn--primary btn--small" href="get-started.html">Get started</a>
         <a class="nav-gh" href="https://github.com/tmnd1991/serverless-skills" aria-label="Source code on GitHub">
           <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
@@ -42,8 +43,8 @@
     <section class="hero" aria-labelledby="hero-title">
       <div class="wrap">
         <div class="hero__copy">
-          <h1 id="hero-title">A folder of skills. One MCP endpoint.</h1>
-          <p class="lead"><strong>skills-server</strong> serves your <code>SKILL.md</code> folders to Claude Code, GitHub Copilot and other MCP clients. It runs on AWS Lambda, deploys with Terraform, and answers MCP requests only with your bearer token or an Entra ID login.</p>
+          <h1 id="hero-title">Every agent skill, governed from one place.</h1>
+          <p class="lead">Publish a skill once. Every <strong>Claude Code</strong> and <strong>GitHub Copilot</strong> user in your company picks it up within about a minute, and you see which skills people actually use.</p>
           <div class="hero__actions">
             <a class="btn btn--primary" href="get-started.html">Get started</a>
             <a class="btn btn--ghost" href="https://github.com/tmnd1991/serverless-skills">
@@ -55,22 +56,107 @@
 
         <figure class="transform">
           <div class="pane pane--tree">
-            <div class="pane__bar"><b>Your repository</b><span class="tag">skills/</span></div>
-            <pre aria-label="Folder tree of the skills directory"><span class="ln dir" style="--i:0">skills/</span><span class="ln" style="--i:1">├── <span class="dir">aws-deploy/</span></span><span class="ln" style="--i:2">│   └── <span class="file">SKILL.md</span></span><span class="ln" style="--i:3">├── <span class="dir">git-commit/</span></span><span class="ln" style="--i:4">│   └── <span class="file">SKILL.md</span></span><span class="ln" style="--i:5">└── <span class="dir">hello/</span></span><span class="ln" style="--i:6">    ├── <span class="file">SKILL.md</span></span><span class="ln" style="--i:7">    └── <span class="file hl">examples.md</span></span></pre>
+            <div class="pane__bar"><b>Your skills</b><span class="tag">1 change published</span></div>
+            <ul class="publish">
+              <li style="--i:0"><span translate="no">git-commit</span><em>Updated</em></li>
+              <li style="--i:1"><span translate="no">aws-deploy</span></li>
+              <li style="--i:2"><span translate="no">code-review</span></li>
+              <li style="--i:3"><span translate="no">onboarding</span></li>
+            </ul>
           </div>
 
           <div class="bridge" aria-hidden="true">
             <span class="bridge__node">λ</span>
-            <span class="bridge__label">AWS Lambda</span>
+            <span class="bridge__label">Live in about&nbsp;a&nbsp;minute</span>
           </div>
 
           <div class="pane pane--json">
-            <div class="pane__bar"><b>POST /mcp</b><span>skills/list</span><span class="tag">200 OK</span></div>
-            <pre aria-label="Shortened skills/list response"><span class="ln" style="--i:0">{ <span class="k">"skills"</span>: [</span><span class="ln" style="--i:1">  { <span class="k">"uri"</span>: <span class="s">"skill://aws-deploy/SKILL.md"</span>, <span class="note">…</span> },</span><span class="ln" style="--i:2">  { <span class="k">"uri"</span>: <span class="s">"skill://git-commit/SKILL.md"</span>, <span class="note">…</span> },</span><span class="ln" style="--i:3">  {</span><span class="ln" style="--i:4">    <span class="k">"uri"</span>: <span class="s">"skill://hello/SKILL.md"</span>,</span><span class="ln" style="--i:5">    <span class="k">"frontmatter"</span>: {</span><span class="ln" style="--i:6">      <span class="k">"name"</span>: <span class="s">"hello"</span>,</span><span class="ln" style="--i:7">      <span class="k">"description"</span>: <span class="s">"Greets the user by name. Use when…"</span></span><span class="ln" style="--i:8">    },</span><span class="ln" style="--i:9">    <span class="k">"resources"</span>: [</span><span class="ln" style="--i:10">      { <span class="k">"uri"</span>: <span class="s">"skill://hello/SKILL.md"</span>, <span class="k">"size"</span>: 666, <span class="note">…</span> },</span><span class="ln" style="--i:11">      { <span class="k">"uri"</span>: <span class="s hl">"skill://hello/examples.md"</span>, <span class="k">"size"</span>: 91, <span class="note">…</span> }</span><span class="ln" style="--i:12">    ]</span><span class="ln" style="--i:13">  }</span><span class="ln" style="--i:14">] }</span></pre>
+            <div class="pane__bar"><b>Skill use</b><span>last 7 days</span><span class="tag">Example data</span></div>
+            <ul class="usage">
+              <li style="--i:0;--v:100%"><span translate="no">git-commit</span><span class="usage__bar"></span><b>412</b></li>
+              <li style="--i:1;--v:65%"><span translate="no">aws-deploy</span><span class="usage__bar"></span><b>268</b></li>
+              <li style="--i:2;--v:46%"><span translate="no">code-review</span><span class="usage__bar"></span><b>191</b></li>
+              <li style="--i:3;--v:9%"><span translate="no">onboarding</span><span class="usage__bar"></span><b>37</b></li>
+            </ul>
           </div>
 
-          <figcaption>Output of a local run, shortened. Each folder becomes a skill, and each file in it becomes a <code>skill://</code> resource that the agent reads on demand.</figcaption>
+          <figcaption>Illustration with example numbers. The server logs every skill an agent loads. You count the logs per skill and per person with CloudWatch Logs Insights.</figcaption>
         </figure>
+      </div>
+    </section>
+
+    <section class="section" id="why" aria-labelledby="why-title">
+      <div class="wrap">
+        <div class="section__head">
+          <h2 id="why-title">Why serve skills from one place</h2>
+          <p class="lead muted">Skills copied into every repository drift apart, and nobody knows which ones help. A shared server fixes both.</p>
+        </div>
+        <div class="pillars">
+          <article class="pillar">
+            <span class="pillar__icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg></span>
+            <h3>Govern skills centrally</h3>
+            <p>Skills live in one repository. A change goes through review, then reaches every agent in about a minute. Nobody copies, pulls or reinstalls anything.</p>
+            <ul>
+              <li>One source of truth, instead of copies that drift across repositories.</li>
+              <li>A bad change? Restore the previous version, and every agent gets it back.</li>
+              <li>Skills ship with their scripts and templates, not only instructions.</li>
+            </ul>
+          </article>
+          <article class="pillar pillar--deep">
+            <span class="pillar__icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg></span>
+            <h3>Know what gets used</h3>
+            <p>Every time an agent loads a skill, the server logs it. You see which skills earn their keep, and which ones nobody opens.</p>
+            <ul>
+              <li>Usage per skill and, with company login, per person.</li>
+              <li>Retire unused skills. Invest in the ones people rely on.</li>
+              <li>Show what your skills programme is worth, with numbers.</li>
+            </ul>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section--mist" id="teams" aria-labelledby="teams-title">
+      <div class="wrap">
+        <div class="section__head">
+          <h2 id="teams-title">Built for how companies work</h2>
+          <p class="lead muted">Each group gets what it needs from the same server.</p>
+        </div>
+        <div class="audiences">
+          <section class="audience" aria-labelledby="aud-sec">
+            <h3 id="aud-sec">Security and IT</h3>
+            <dl>
+              <dt>Company login</dt>
+              <dd>People sign in with their Microsoft Entra ID account. Only members of your app role get in. Remove someone from the group, and they lose access when their current sign-in expires.</dd>
+              <dt>Stays in your AWS account</dt>
+              <dd>No third-party service. The skills, the logs and the access rules stay with you.</dd>
+              <dt>A record of use</dt>
+              <dd>With company login, the logs show who loaded which skill, and when.</dd>
+            </dl>
+          </section>
+          <section class="audience" aria-labelledby="aud-dev">
+            <h3 id="aud-dev">Developers</h3>
+            <dl>
+              <dt>Nothing to install</dt>
+              <dd>The project commits one small file. New joiners get the team’s skills when they clone the repository.</dd>
+              <dt>One set for every assistant</dt>
+              <dd>Claude Code and GitHub Copilot read the same skills. No copy per tool, no lock-in to one vendor.</dd>
+              <dt>Only what the project needs</dt>
+              <dd>Each repository picks its own subset, so agents choose from fewer, better-matched skills.</dd>
+            </dl>
+          </section>
+          <section class="audience" aria-labelledby="aud-own">
+            <h3 id="aud-own">Skill owners</h3>
+            <dl>
+              <dt>Reviewed like code</dt>
+              <dd>Changes go through pull requests, and your pipeline publishes them. Nothing reaches agents without review.</dd>
+              <dt>Undo in one step</dt>
+              <dd>Every published version is kept. Roll back by restoring the previous one.</dd>
+              <dt>Small running cost</dt>
+              <dd>It runs on AWS Lambda and you pay per request. An idle server costs almost nothing.</dd>
+            </dl>
+          </section>
+        </div>
       </div>
     </section>
 
@@ -78,211 +164,30 @@
       <div class="wrap">
         <div class="section__head">
           <h2 id="how-title">How it works</h2>
-          <p class="lead muted">You keep skills in a folder. The server publishes them over MCP. Your agents list them and read the ones a task needs.</p>
+          <p class="lead muted">Your team keeps working the way it already does. The server sits in between.</p>
         </div>
-
-        <ol class="steps">
+        <ol class="plainsteps">
           <li>
-            <div>
-              <h3>Write a skill</h3>
-              <p>Each skill is a folder with a <code>SKILL.md</code>. The <code>name</code> in the frontmatter must equal the folder name. Other files in the folder ship with the skill.</p>
-            </div>
-            <div class="code">
-              <span class="code__label">skills/git-commit/SKILL.md</span>
-              <pre><code data-lang="md">---
-name: git-commit
-description: Writes commit messages in the team's style. Use when the user asks to commit staged changes.
----</code></pre>
-            </div>
+            <h3>Write skills in a repository</h3>
+            <p>A skill is a folder with instructions for the agent, plus any scripts it needs. Your team reviews changes in pull requests.</p>
           </li>
           <li>
-            <div>
-              <h3>Deploy it</h3>
-              <p>One script builds the arm64 binary and runs <code>terraform apply</code>. You get a Lambda function, a Function URL and a bearer token.</p>
-            </div>
-            <div class="code">
-              <span class="code__label">Terminal</span>
-              <pre><code data-lang="sh">./scripts/deploy.sh
-terraform -chdir=terraform output -raw mcp_endpoint</code></pre>
-            </div>
+            <h3>Publish on merge</h3>
+            <p>Your pipeline uploads the skills to the server. It picks them up within about a minute, with no redeploy.</p>
           </li>
           <li>
-            <div>
-              <h3>Connect your agents</h3>
-              <p>Commit a <code>.mcp.json</code> to your project. Claude Code and GitHub Copilot list the skills and read them over MCP.</p>
-            </div>
-            <div class="code">
-              <span class="code__label">.mcp.json</span>
-              <pre><code data-lang="json">{
-  "mcpServers": {
-    "skills": {
-      "type": "http",
-      "url": "https://&lt;url-id&gt;.lambda-url.&lt;region&gt;.on.aws/mcp",
-      "headers": {
-        "Authorization": "Bearer ${SKILLS_MCP_TOKEN}"
-      }
-    }
-  }
-}</code></pre>
-            </div>
+            <h3>Agents load what they need</h3>
+            <p>Claude Code and GitHub Copilot list the skills, and read one when a task calls for it. Each read is logged.</p>
           </li>
         </ol>
-
-        <div class="flow">
-          <h3>What happens on a request</h3>
-          <p>Every request stands alone. MCP protocol <code>2026-07-28</code> has no sessions, so any Lambda instance can answer any request.</p>
-          <div class="flow__track">
-            <div class="node"><b>MCP client</b><small>Claude Code, GitHub Copilot, MCP Inspector</small></div>
-            <div class="node"><b>Function URL</b><small>Public HTTPS. No AWS auth: the app checks the token.</small></div>
-            <div class="node"><b>Lambda Web Adapter</b><small>Turns each invocation into an HTTP request on port 8080.</small></div>
-            <div class="node node--app">
-              <b>bootstrap</b>
-              <small>The Rust server: axum and rmcp. Holds the skills in memory.</small>
-              <ul class="routes">
-                <li><code>POST /mcp</code><span>bearer token or Entra ID</span></li>
-                <li><code>GET /bundle/{name}</code><span>signed URL, no token</span></li>
-                <li><code>GET /healthz</code> <code>GET /version</code><span>open</span></li>
-              </ul>
-            </div>
-          </div>
-          <div class="flow__side">
-            <div class="node"><b>Amazon S3</b><small>S3 mode only. A versioned <code>skills.tar.gz</code>. An unchanged tarball costs one <code>304</code>.</small></div>
-            <div class="node"><b>Microsoft Entra ID</b><small>Optional. Signs the user tokens. The server forwards the login.</small></div>
-            <div class="node"><b>CloudWatch Logs</b><small>JSON logs, kept 14 days. One <code>skill used</code> line per skill fetch.</small></div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <section class="section section--mist" id="storage" aria-labelledby="storage-title">
-      <div class="wrap">
-        <div class="section__head">
-          <h2 id="storage-title">Choose where skills live</h2>
-          <p class="lead muted">Start with skills in the Lambda zip. Move them to S3 when you want to publish without a redeploy.</p>
-        </div>
-        <div class="compare-wrap" role="region" aria-label="Bundled and S3 modes compared" tabindex="0">
-          <table class="compare">
-            <thead>
-              <tr>
-                <td></td>
-                <th scope="col">Bundled<small>Default</small></th>
-                <th scope="col" class="col-s3">From S3<small><code>skills_source = "s3"</code></small></th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <th scope="row">Where skills are</th>
-                <td data-label="Bundled">In the Lambda zip, under <code>/var/task/skills</code>.</td>
-                <td class="col-s3" data-label="From S3">A <code>skills.tar.gz</code> in a private, versioned bucket that Terraform creates.</td>
-              </tr>
-              <tr>
-                <th scope="row">Publish a change</th>
-                <td data-label="Bundled">Run <code>./scripts/deploy.sh</code>.</td>
-                <td class="col-s3" data-label="From S3">Upload a new tarball, by hand or from another repository’s CI. No redeploy.</td>
-              </tr>
-              <tr>
-                <th scope="row">Agents see it</th>
-                <td data-label="Bundled">After the redeploy. Bundled skills load once per cold start.</td>
-                <td class="col-s3" data-label="From S3">On a later request. Authenticated requests check for a new tarball at most every <strong>60&nbsp;s</strong> (<code>SKILLS_REFRESH_SECS</code>).</td>
-              </tr>
-              <tr>
-                <th scope="row">If S3 fails</th>
-                <td data-label="Bundled">Not affected. The skills are in the zip.</td>
-                <td class="col-s3" data-label="From S3">A warm function logs the error and keeps serving the old skills. A cold start needs the tarball to start.</td>
-              </tr>
-              <tr>
-                <th scope="row">Roll back</th>
-                <td data-label="Bundled">Deploy an earlier commit.</td>
-                <td class="col-s3" data-label="From S3">Restore an earlier version of the object in S3.</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </section>
-
-    <section class="section" id="access" aria-labelledby="access-title">
-      <div class="wrap">
-        <div class="section__head">
-          <h2 id="access-title">Decide who gets in</h2>
-          <p class="lead muted"><code>/mcp</code> accepts a static bearer token, an Entra ID access token, or both. <code>/healthz</code> and <code>/version</code> stay open.</p>
-        </div>
-        <div class="access">
-          <div class="access__panel">
-            <h3>Static bearer token</h3>
-            <p>Terraform generates a random 48-character token. Clients send it in the <code>Authorization</code> header, and the server compares it in constant time.</p>
-            <ul>
-              <li>Keep it out of git: <code>.mcp.json</code> reads <code>${SKILLS_MCP_TOKEN}</code> from the environment.</li>
-              <li>Rotate it with one command:</li>
-            </ul>
-            <div class="code"><pre><code data-lang="sh">terraform apply -replace=random_password.bearer</code></pre></div>
-          </div>
-          <div class="access__panel access__panel--deep">
-            <h3>Entra ID login</h3>
-            <p>Users log in from the MCP client, in their browser. Only users with your app role get in, and the logs name each user.</p>
-            <ul>
-              <li>The server advertises itself as the OAuth authorization server and forwards the login to Entra.</li>
-              <li>Tokens must be RS256 v2 tokens from your tenant, with your API as audience and the app role in <code>roles</code>. A valid token without the role gets <code>403</code>.</li>
-              <li>The server advertises <code>offline_access</code>, so clients renew tokens without a new browser login.</li>
-            </ul>
-            <p><a href="get-started.html#entra">Set up the Entra ID login</a></p>
-          </div>
-        </div>
-        <p class="access__note">Every valid token sees every skill. The <code>?skills=</code> filter below narrows what a client lists. It is not access control.</p>
-      </div>
-    </section>
-
-    <section class="section section--mist" id="features" aria-labelledby="features-title">
-      <div class="wrap">
-        <div class="section__head">
-          <h2 id="features-title">Ready for a whole team</h2>
-          <p class="lead muted">The details that matter once more than one person depends on the server.</p>
-        </div>
-        <dl class="specs">
-          <div class="specs__row">
-            <dt><h3>Give each project its own skills</h3></dt>
-            <dd>
-              <p>Add <code>?skills=</code> to the endpoint URL. Use comma-separated globs, and <code>!</code> to exclude. Skills that do not match are left out of the lists, and reading them answers as if they did not exist.</p>
-              <div class="code"><pre><code data-lang="text" data-wrap>https://&lt;url-id&gt;.lambda-url.&lt;region&gt;.on.aws/mcp?skills=git-*,aws-*,!aws-legacy</code></pre></div>
-            </dd>
-          </div>
-          <div class="specs__row">
-            <dt><h3>Ship scripts with a skill</h3></dt>
-            <dd><p>A skill can carry scripts and other files next to its <code>SKILL.md</code>. The agent gets a signed link and runs one <code>curl</code> and <code>tar</code> command, and the files land in <code>.tmp-skills/skills/&lt;name&gt;/</code>. The link needs no token and expires after 300&nbsp;s by default.</p></dd>
-          </div>
-          <div class="specs__row">
-            <dt><h3>See which skills people use</h3></dt>
-            <dd>
-              <p>Each skill fetch logs one <code>skill used</code> line, with the skill and the login type. With Entra ID, the line also names the user. Count fetches with CloudWatch Logs Insights:</p>
-              <div class="code"><pre><code data-lang="text">filter fields.message = "skill used"
-| stats count(*) as uses by fields.skill, fields.user, fields.auth
-| sort uses desc</code></pre></div>
-            </dd>
-          </div>
-          <div class="specs__row">
-            <dt><h3>Update without surprises</h3></dt>
-            <dd><p>A failed S3 refresh keeps the old skills serving. The unpacker extracts only regular files and folders, and skips links and paths that escape the root. A tarball that unpacks to more than <code>SKILLS_MAX_MB</code> is refused.</p></dd>
-          </div>
-          <div class="specs__row">
-            <dt><h3>Small and stateless</h3></dt>
-            <dd><p>One arm64 function with 256&nbsp;MB, a 10&nbsp;s timeout and 10 reserved concurrent executions by default. An idle function makes no S3 calls.</p></dd>
-          </div>
-          <div class="specs__row">
-            <dt><h3>Rotate secrets in one command</h3></dt>
-            <dd>
-              <p>Terraform generates the bearer token and the download signing key. Replace either one to rotate it. Links signed with the old key stop working.</p>
-              <div class="code"><pre><code data-lang="sh">terraform apply -replace=random_password.bearer       # new token
-terraform apply -replace=random_password.bundle_key   # new signing key</code></pre></div>
-            </dd>
-          </div>
-        </dl>
+        <p class="plainsteps__more"><a href="get-started.html">Read the setup guide</a> for the commands, the deployment and the company login.</p>
       </div>
     </section>
 
     <section class="section section--deep" id="configure" aria-labelledby="configure-title">
       <div class="wrap">
         <div class="section__head">
-          <h2 id="configure-title">Connect your project</h2>
+          <h2 id="configure-title">Connect a project in one file</h2>
           <p class="lead">Fill in your endpoint and choose how users log in. Save the result as <code>.mcp.json</code> at the root of your project.</p>
         </div>
 
@@ -341,16 +246,16 @@ terraform apply -replace=random_password.bundle_key   # new signing key</code></
     <section class="section" id="limits" aria-labelledby="limits-title">
       <div class="wrap">
         <div class="section__head">
-          <h2 id="limits-title">Know the limits</h2>
-          <p class="lead muted">Check these before you choose the server.</p>
+          <h2 id="limits-title">Before you decide</h2>
+          <p class="lead muted">What the server does not do yet.</p>
         </div>
         <ul class="limits">
-          <li><strong>No per-skill authorization.</strong> The app role gates all skills, and any valid token sees every skill.</li>
-          <li><strong>Entra ID: one tenant, v2 tokens.</strong> No app-only tokens and no dynamic client registration. Clients use a pre-registered client ID.</li>
-          <li><strong>No streaming.</strong> The Function URL is <code>BUFFERED</code>, so the server answers with plain JSON, not SSE.</li>
-          <li><strong>No server notifications.</strong> The transport is stateless, so clients get no <code>resources/list_changed</code>.</li>
-          <li><strong>Bundled skills change only with a redeploy.</strong> S3 mode removes this limit.</li>
-          <li><strong>Regular files only.</strong> The server drops links in the skills tarball.</li>
+          <li><strong>No per-skill permissions.</strong> Everyone who gets in can read every skill. Per-project lists narrow what agents see, but they do not restrict access.</li>
+          <li><strong>No dashboard yet.</strong> Usage numbers come from a saved CloudWatch Logs Insights query.</li>
+          <li><strong>Rollback covers the whole set.</strong> Restoring a version brings back all skills as they were, not one skill.</li>
+          <li><strong>Instant updates need the S3 setup.</strong> If skills are packed into the function, a change needs a redeploy.</li>
+          <li><strong>Runs on AWS.</strong> You need an AWS account and Terraform to deploy it.</li>
+          <li><strong>One Entra ID tenant.</strong> Company login works with a single Microsoft Entra ID tenant.</li>
         </ul>
       </div>
     </section>
@@ -358,8 +263,8 @@ terraform apply -replace=random_password.bundle_key   # new signing key</code></
     <section class="section section--deep" aria-labelledby="cta-title">
       <div class="wrap cta">
         <div>
-          <h2 id="cta-title">Start with a local run</h2>
-          <p>You need Nix and a terminal. You need an AWS account only when you deploy.</p>
+          <h2 id="cta-title">Try it before you roll it out</h2>
+          <p>Run the server on your laptop with your own skills. You need an AWS account only when you deploy it for the team.</p>
         </div>
         <div class="cta__actions">
           <a class="btn btn--primary" href="get-started.html">Get started</a>
@@ -373,7 +278,7 @@ terraform apply -replace=random_password.bundle_key   # new signing key</code></
     <div class="wrap site-footer__inner">
       <div>
         <a class="wordmark" href="./" translate="no">skills-<span>server</span></a>
-        <p>An MCP server for Agent Skills, written in Rust with axum and rmcp.</p>
+        <p>Publish, govern and measure your team’s agent skills from one place.</p>
       </div>
       <nav aria-label="Footer">
         <ul>
