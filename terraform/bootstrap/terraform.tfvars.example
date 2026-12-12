@@ -1,0 +1,8 @@
+# gh api repos/<owner>/<repo>/actions/oidc/customization/sub --jq .sub_claim_prefix
+github_subject_prefix = "repo:my-org@1234567/serverless-skills@7654321"
+
+# Same bucket as in terraform/s3.tfbackend.
+state_bucket = "my-terraform-state-bucket"
+
+# Optional: only if the main module sets skills_bucket.
+# skills_bucket = "my-skills-bucket"

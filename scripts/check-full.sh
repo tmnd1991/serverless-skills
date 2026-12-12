@@ -26,3 +26,5 @@ terraform fmt -check -recursive terraform
 # terraform/.terraform/ is git-ignored; terraform/.terraform.lock.hcl is committed.
 terraform -chdir=terraform init -backend=false -input=false >/dev/null
 terraform -chdir=terraform validate
+terraform -chdir=terraform/bootstrap init -backend=false -input=false >/dev/null
+terraform -chdir=terraform/bootstrap validate

@@ -1,0 +1,141 @@
+# One-time setup, applied by hand with admin credentials: lets the Deploy
+# workflow (.github/workflows/deploy.yml) get AWS credentials through OIDC.
+#
+# The role updates what the main module already created. It cannot create or
+# delete resources, and it only reads IAM and the skills bucket configuration:
+# with IAM write access, a deploy could give itself any permission.
+
+data "aws_caller_identity" "current" {}
+
+locals {
+  account_id    = data.aws_caller_identity.current.account_id
+  function_arn  = "arn:aws:lambda:${var.region}:${local.account_id}:function:${var.function_name}"
+  function_role = "arn:aws:iam::${local.account_id}:role/${var.function_name}-role"
+  log_group_arn = "arn:aws:logs:${var.region}:${local.account_id}:log-group:/aws/lambda/${var.function_name}"
+  skills_bucket = coalesce(var.skills_bucket, "${var.function_name}-skills-${local.account_id}")
+  # key of the s3 backend in terraform/versions.tf
+  state_arn = "arn:aws:s3:::${var.state_bucket}/skills-server/terraform.tfstate"
+}
+
+resource "aws_iam_openid_connect_provider" "github" {
+  url            = "https://token.actions.githubusercontent.com"
+  client_id_list = ["sts.amazonaws.com"]
+}
+
+data "aws_iam_policy_document" "assume" {
+  statement {
+    actions = ["sts:AssumeRoleWithWebIdentity"]
+    principals {
+      type        = "Federated"
+      identifiers = [aws_iam_openid_connect_provider.github.arn]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "token.actions.githubusercontent.com:aud"
+      values   = ["sts.amazonaws.com"]
+    }
+    # Only jobs in the "production" environment, which needs approval.
+    condition {
+      test     = "StringEquals"
+      variable = "token.actions.githubusercontent.com:sub"
+      values   = ["${var.github_subject_prefix}:environment:production"]
+    }
+  }
+}
+
+resource "aws_iam_role" "deploy" {
+  name               = "${var.function_name}-deploy"
+  assume_role_policy = data.aws_iam_policy_document.assume.json
+}
+
+data "aws_iam_policy_document" "deploy" {
+  statement {
+    sid       = "StateList"
+    actions   = ["s3:ListBucket"]
+    resources = ["arn:aws:s3:::${var.state_bucket}"]
+  }
+  statement {
+    sid       = "State"
+    actions   = ["s3:GetObject", "s3:PutObject"]
+    resources = [local.state_arn]
+  }
+  statement {
+    sid       = "StateLock"
+    actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
+    resources = ["${local.state_arn}.tflock"]
+  }
+  statement {
+    sid = "Function"
+    actions = [
+      "lambda:Get*",
+      "lambda:List*",
+      "lambda:UpdateFunctionCode",
+      "lambda:UpdateFunctionConfiguration",
+      "lambda:UpdateFunctionUrlConfig",
+      "lambda:PutFunctionConcurrency",
+      "lambda:DeleteFunctionConcurrency",
+      "lambda:TagResource",
+      "lambda:UntagResource",
+    ]
+    resources = [local.function_arn]
+  }
+  statement {
+    sid       = "WebAdapterLayer"
+    actions   = ["lambda:GetLayerVersion"]
+    resources = ["arn:aws:lambda:${var.region}:753240598075:layer:LambdaAdapterLayerArm64:*"]
+  }
+  statement {
+    sid = "FunctionRoleRead"
+    actions = [
+      "iam:GetRole",
+      "iam:GetRolePolicy",
+      "iam:ListRolePolicies",
+      "iam:ListAttachedRolePolicies",
+    ]
+    resources = [local.function_role]
+  }
+  statement {
+    sid       = "FunctionRolePass"
+    actions   = ["iam:PassRole"]
+    resources = [local.function_role]
+    condition {
+      test     = "StringEquals"
+      variable = "iam:PassedToService"
+      values   = ["lambda.amazonaws.com"]
+    }
+  }
+  statement {
+    sid       = "LogGroupList"
+    actions   = ["logs:DescribeLogGroups"]
+    resources = ["*"]
+  }
+  statement {
+    sid = "LogGroup"
+    actions = [
+      "logs:ListTagsForResource",
+      "logs:PutRetentionPolicy",
+      "logs:TagResource",
+      "logs:UntagResource",
+    ]
+    resources = [local.log_group_arn, "${local.log_group_arn}:*"]
+  }
+  statement {
+    sid = "SkillsBucketRead"
+    actions = [
+      "s3:GetAccelerateConfiguration",
+      "s3:GetBucket*",
+      "s3:GetEncryptionConfiguration",
+      "s3:GetLifecycleConfiguration",
+      "s3:GetReplicationConfiguration",
+      "s3:ListBucket",
+      "s3:ListTagsForResource",
+    ]
+    resources = ["arn:aws:s3:::${local.skills_bucket}"]
+  }
+}
+
+resource "aws_iam_role_policy" "deploy" {
+  name   = "deploy"
+  role   = aws_iam_role.deploy.id
+  policy = data.aws_iam_policy_document.deploy.json
+}
