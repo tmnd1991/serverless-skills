@@ -15,7 +15,7 @@ use rmcp::{
     model::{ReadResourceDirectoryResult, ReadResourceResult, Resource, Skill},
 };
 
-use crate::catalog::Snapshot;
+use crate::{catalog::Snapshot, keys::is_selectable};
 
 const PARAM: &str = "skills";
 
@@ -59,10 +59,6 @@ impl SkillFilter {
     }
 }
 
-/// Characters that make an `@` token a pattern, which skillset selectors do
-/// not support.
-const PATTERN_CHARS: &[char] = &['*', '?', '[', ']', '{', '}', '!', '@', '\\'];
-
 /// What a client asks for with `?skills=`: optional skillset names, written
 /// `@<skillset>`, and the skill patterns that apply inside them.
 #[derive(Debug)]
@@ -88,7 +84,7 @@ impl RequestFilter {
                     if name.is_empty() {
                         return Err("\"@\" needs a skillset name".into());
                     }
-                    if name.contains(PATTERN_CHARS) {
+                    if !is_selectable(name) {
                         return Err(format!(
                             "{token:?}: a skillset is selected by its exact name, not a pattern"
                         ));

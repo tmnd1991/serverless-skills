@@ -146,7 +146,7 @@ struct MemberRef {
 pub(crate) struct Snapshot {
     pub(crate) sets: Vec<Arc<Skillset>>,
     pub(crate) pending: Vec<Pending>,
-    /// Member root URI to the index of its skill set.
+    /// Member root path (the URI without `skill://`) to the index of its skill set.
     routes: HashMap<String, usize>,
     /// Every member skill, ordered by URI.
     order: Vec<MemberRef>,
@@ -160,7 +160,8 @@ impl Snapshot {
         let mut order = Vec::new();
         for (set_index, set) in sets.iter().enumerate() {
             for root in set.roots.iter().filter(|r| r.member) {
-                routes.insert(root.uri.clone(), set_index);
+                let path = root.uri.strip_prefix("skill://").unwrap_or(&root.uri);
+                routes.insert(path.to_owned(), set_index);
             }
             order.extend((0..set.members.len()).map(|index| MemberRef {
                 set: set_index,
@@ -185,7 +186,7 @@ impl Snapshot {
     pub(crate) fn owner(&self, uri: &str) -> Option<usize> {
         let mut path = uri.strip_prefix("skill://")?;
         loop {
-            if let Some(&set) = self.routes.get(&format!("skill://{path}")) {
+            if let Some(&set) = self.routes.get(path) {
                 return Some(set);
             }
             path = path.rsplit_once('/')?.0;

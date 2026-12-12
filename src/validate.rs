@@ -7,16 +7,15 @@ use std::{collections::HashMap, fmt, sync::Arc};
 
 use rmcp::model::Skill;
 
-use crate::{catalog::Skillset, keys::NameKey};
+use crate::{
+    catalog::Skillset,
+    keys::{NameKey, is_selectable},
+};
 
 const MIB: u64 = 1024 * 1024;
 
 /// Most problems a message lists before it says "and N more".
 const MAX_LISTED: usize = 20;
-
-/// Characters a skillset name may not contain when several archives are
-/// served, so `skills=@<name>` can select it exactly.
-const SELECTOR_UNSAFE: &[char] = &[',', '!', '@', '*', '?', '[', ']', '{', '}', '\\'];
 
 /// What the archives must satisfy together.
 #[derive(Debug, Clone, Copy)]
@@ -100,8 +99,7 @@ fn names(sets: &[Arc<Skillset>], limits: &Limits, problems: &mut Vec<String>) {
             }
             continue;
         };
-        let unselectable = |c: char| c.is_whitespace() || SELECTOR_UNSAFE.contains(&c);
-        if limits.multi && name.contains(unselectable) {
+        if limits.multi && !is_selectable(name) {
             problems.push(format!(
                 "{}: the name cannot contain whitespace or any of , ! @ * ? [ ] {{ }} \\ when several archives are configured",
                 set.label()
@@ -163,21 +161,7 @@ fn nesting(sets: &[Arc<Skillset>], problems: &mut Vec<String>) {
                 .push((set, root.uri.as_str()));
         }
     }
-    for (key, same) in &roots {
-        // The loader ties a skill's name to its directory, so this cannot happen
-        // today. Two archives on one URI would be routed to one of them.
-        for (a, (first, uri)) in same.iter().enumerate() {
-            for (second, _) in &same[a + 1..] {
-                if first.slot != second.slot {
-                    problems.push(format!(
-                        "skill root {uri} is in both {} and {}",
-                        first.label(),
-                        second.label()
-                    ));
-                }
-            }
-        }
-        let inner = same;
+    for (key, inner) in &roots {
         for outer_key in key.ancestors() {
             let Some(outer) = roots.get(&outer_key) else {
                 continue;

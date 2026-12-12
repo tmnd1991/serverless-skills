@@ -103,8 +103,7 @@ impl Bundles {
     /// directories during the walk: a partial archive must not look complete.
     /// Walks the directories because the URIs in `Skill::resources` are
     /// percent-encoded.
-    fn files(&self, snapshot: &Snapshot, name: &str) -> Option<Vec<String>> {
-        let (set, _) = self.skill(snapshot, name)?;
+    fn files(set: &Skillset, name: &str) -> Option<Vec<String>> {
         let mut files = Vec::new();
         let mut dirs = vec![Dir {
             uri: format!("skill://{name}"),
@@ -136,10 +135,10 @@ impl Bundles {
     /// permission bits come from the files on disk; none is forced.
     fn archive(&self, name: &str) -> anyhow::Result<Option<Vec<u8>>> {
         let snapshot = self.catalog.snapshot();
-        let Some(files) = self.files(&snapshot, name) else {
+        let Some((set, _)) = self.skill(&snapshot, name) else {
             return Ok(None);
         };
-        let Some((set, _)) = self.skill(&snapshot, name) else {
+        let Some(files) = Self::files(set, name) else {
             return Ok(None);
         };
         let root = set.dir.join(name);
