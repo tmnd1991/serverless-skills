@@ -23,6 +23,11 @@ output "lwa_layer_arn" {
 }
 
 output "skills_s3_uri" {
-  description = "S3 mode: where to upload the skills tarball (null when bundled)."
-  value       = local.skills_s3 ? "s3://${local.skills_bucket}/${var.skills_key}" : null
+  description = "S3 mode: where to upload the skills tarball, the first one with skills_keys (null when bundled)."
+  value       = local.skills_s3 ? local.skills_uris[0] : null
+}
+
+output "skills_s3_uris" {
+  description = "S3 mode: where to upload each skills tarball (null when bundled)."
+  value       = local.skills_s3 ? local.skills_uris : null
 }
