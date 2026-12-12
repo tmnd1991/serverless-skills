@@ -10,21 +10,32 @@ mod catalog;
 mod entra;
 mod filter;
 mod http;
+mod keys;
 mod oauth;
+mod refresh;
 mod skillset;
 mod source;
+mod validate;
 
-use std::{
-    path::Path,
-    sync::{Arc, Mutex, PoisonError},
-    time::Duration,
-};
+use std::{path::Path, sync::Arc};
 
+use crate::auth::Caller;
+pub use crate::auth::{Auth, BearerToken};
+use crate::bundle::Bundles;
+pub use crate::bundle::{BundleConfig, SigningKey};
+pub use crate::catalog::Catalog;
+pub use crate::entra::EntraConfig;
+use crate::filter::{RequestFilter, Visible};
+use crate::http::base_url;
+pub use crate::refresh::{ArchiveConfig, RefreshConfig, Refresher};
+pub use crate::source::{BoxFuture, Fetched, S3Source, SkillSource};
+use crate::validate::Limits;
 use axum::{
-    Router,
+    Json, Router,
     extract::{Request, State},
+    http::{HeaderMap, header},
     middleware::{self, Next},
-    response::Response,
+    response::{IntoResponse, Response},
     routing::get,
 };
 use rmcp::{
@@ -41,17 +52,6 @@ use rmcp::{
         StreamableHttpServerConfig, StreamableHttpService, session::never::NeverSessionManager,
     },
 };
-use tokio::{sync::watch, time::Instant};
-
-use crate::auth::Caller;
-pub use crate::auth::{Auth, BearerToken};
-use crate::bundle::Bundles;
-pub use crate::bundle::{BundleConfig, SigningKey};
-pub use crate::catalog::Catalog;
-pub use crate::entra::EntraConfig;
-use crate::filter::{SkillFilter, Visible};
-use crate::http::base_url;
-pub use crate::source::{BoxFuture, S3Source, SkillSource};
 
 /// Git commit the binary was built from (`GIT_SHA` at compile time, set by
 /// `scripts/build.sh`), or `"unknown"`.
@@ -60,7 +60,7 @@ pub const GIT_SHA: &str = match option_env!("GIT_SHA") {
     None => "unknown",
 };
 
-/// MCP handler backed by a [`Catalog`] loaded once at startup.
+/// MCP handler backed by a [`Catalog`] loaded at startup.
 #[derive(Clone)]
 struct SkillServer {
     catalog: Arc<Catalog>,
@@ -93,8 +93,11 @@ impl ServerHandler for SkillServer {
         _req: Option<PaginatedRequestParams>,
         ctx: RequestContext<RoleServer>,
     ) -> Result<ListSkillsResult, ErrorData> {
-        let mut skills = self.visible(&ctx)?.skills;
-        skills.iter_mut().for_each(|s| self.fix_manifest(s));
+        let mut visible = self.visible(&ctx)?;
+        let mut skills = std::mem::take(&mut visible.skills);
+        skills
+            .iter_mut()
+            .for_each(|s| self.fix_manifest(&visible, s));
         Ok(ListSkillsResult::with_all_items(skills))
     }
 
@@ -103,14 +106,15 @@ impl ServerHandler for SkillServer {
         req: GetSkillRequestParams,
         ctx: RequestContext<RoleServer>,
     ) -> Result<GetSkillResult, ErrorData> {
-        let mut skill = self
-            .visible(&ctx)?
+        let visible = self.visible(&ctx)?;
+        let mut skill = visible
             .skills
-            .into_iter()
+            .iter()
             .find(|s| s.uri == req.uri)
+            .cloned()
             .ok_or_else(|| ErrorData::invalid_params(format!("unknown skill {}", req.uri), None))?;
-        log_use(&ctx, "skills/get", &skill);
-        self.fix_manifest(&mut skill);
+        log_use(&ctx, &visible, "skills/get", &skill);
+        self.fix_manifest(&visible, &mut skill);
         Ok(GetSkillResult::new(skill))
     }
 
@@ -120,19 +124,10 @@ impl ServerHandler for SkillServer {
         ctx: RequestContext<RoleServer>,
     ) -> Result<ReadResourceDirectoryResult, ErrorData> {
         let visible = self.visible(&ctx)?;
-        if !visible.allows_uri(&req.uri) {
-            return Err(ErrorData::invalid_params(
-                format!("not a directory: {}", req.uri),
-                None,
-            ));
-        }
-        let mut dir = self
-            .catalog
-            .unfiltered()
-            .read_resource_directory(&req.uri)?;
-        // A skill directory may contain a nested (possibly hidden) skill.
-        dir.resources.retain(|r| visible.allows_uri(&r.uri));
-        dir.resources.iter_mut().for_each(|r| self.fix_size(r));
+        let mut dir = visible.read_directory(&req.uri)?;
+        dir.resources
+            .iter_mut()
+            .for_each(|r| self.fix_size(&visible, r));
         Ok(dir)
     }
 
@@ -142,17 +137,10 @@ impl ServerHandler for SkillServer {
         ctx: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, ErrorData> {
         let visible = self.visible(&ctx)?;
-        let resources: Vec<Resource> = self
-            .catalog
-            .unfiltered()
-            .resources()
-            .into_iter()
-            .filter(|r| visible.allows_uri(&r.uri))
-            .map(|mut r| {
-                self.fix_size(&mut r);
-                r
-            })
-            .collect();
+        let mut resources = visible.resources();
+        resources
+            .iter_mut()
+            .for_each(|r| self.fix_size(&visible, r));
         Ok(ListResourcesResult::with_all_items(resources))
     }
 
@@ -164,16 +152,13 @@ impl ServerHandler for SkillServer {
         let visible = self.visible(&ctx)?;
         let mut content = match req.uri.strip_prefix("bundle://") {
             Some(name) => self.bundle_command(&ctx, &visible, name),
-            None => visible
-                .allows_uri(&req.uri)
-                .then(|| self.catalog.unfiltered().read_resource(&req.uri))
-                .flatten(),
+            None => visible.read_resource(&req.uri),
         }
         .ok_or_else(|| ErrorData::resource_not_found(req.uri.clone(), None))?;
         // Reading a skill's SKILL.md is a use; reading its other files is not.
         if let Some(skill) = visible.skills.iter().find(|s| s.uri == req.uri) {
-            log_use(&ctx, "resources/read", skill);
-            if let Some(text) = self.augmented_manifest(&req.uri) {
+            log_use(&ctx, &visible, "resources/read", skill);
+            if let Some(text) = self.augmented_manifest(&visible, &req.uri) {
                 content.contents = vec![
                     ResourceContents::text(text, req.uri.clone()).with_mime_type("text/markdown"),
                 ];
@@ -184,19 +169,15 @@ impl ServerHandler for SkillServer {
 }
 
 impl SkillServer {
-    /// The skills this request may see: the skill set, narrowed by the
-    /// request's `?skills=` filter.
+    /// The skills this request may see: the skill sets the request selects,
+    /// narrowed by its `?skills=` patterns. It holds the one snapshot the
+    /// whole request reads from.
     fn visible(&self, ctx: &RequestContext<RoleServer>) -> Result<Visible, ErrorData> {
         let filter = match ctx.extensions.get::<axum::http::request::Parts>() {
-            Some(parts) => SkillFilter::from_parts(parts)?,
+            Some(parts) => RequestFilter::from_parts(parts)?,
             None => None,
         };
-        let catalog = &self.catalog;
-        Ok(Visible::new(
-            catalog.unfiltered().skills(),
-            &catalog.members(),
-            filter.as_ref(),
-        ))
+        Visible::new(self.catalog.snapshot(), filter)
     }
 
     /// The name of the skill whose `SKILL.md` is at `uri`.
@@ -205,8 +186,8 @@ impl SkillServer {
     }
 
     /// Stored text of the `SKILL.md` at `uri`.
-    fn manifest_text(&self, uri: &str) -> Option<String> {
-        let result = self.catalog.unfiltered().read_resource(uri)?;
+    fn manifest_text(visible: &Visible, uri: &str) -> Option<String> {
+        let result = visible.read_resource(uri)?;
         result.contents.into_iter().find_map(|item| {
             if let ResourceContents::TextResourceContents { text, .. } = item {
                 Some(text)
@@ -218,25 +199,26 @@ impl SkillServer {
 
     /// The text served for the `SKILL.md` at `uri` when its skill has a
     /// bundle, else `None` (the stored text is served as it is).
-    fn augmented_manifest(&self, uri: &str) -> Option<String> {
+    fn augmented_manifest(&self, visible: &Visible, uri: &str) -> Option<String> {
         let name = Self::manifest_name(uri)?;
-        self.bundles.augment(name, &self.manifest_text(uri)?)
+        let text = Self::manifest_text(visible, uri)?;
+        self.bundles.augment(visible.snapshot(), name, &text)
     }
 
     /// Fix the size and digest of the skill's `SKILL.md` when it is augmented,
     /// so they match what `resources/read` serves.
-    fn fix_manifest(&self, skill: &mut Skill) {
+    fn fix_manifest(&self, visible: &Visible, skill: &mut Skill) {
         if let SkillResources::Files(files) = &mut skill.resources
             && let Some(file) = files.iter_mut().find(|f| f.uri == skill.uri)
-            && let Some(text) = self.augmented_manifest(&skill.uri)
+            && let Some(text) = self.augmented_manifest(visible, &skill.uri)
         {
             *file = SkillResource::from_bytes(skill.uri.clone(), text.as_bytes());
         }
     }
 
     /// Fix `resource.size` when it describes a `SKILL.md` that is augmented.
-    fn fix_size(&self, resource: &mut Resource) {
-        if let Some(text) = self.augmented_manifest(&resource.uri) {
+    fn fix_size(&self, visible: &Visible, resource: &mut Resource) {
+        if let Some(text) = self.augmented_manifest(visible, &resource.uri) {
             resource.size = u64::try_from(text.len()).ok();
         }
     }
@@ -254,7 +236,9 @@ impl SkillServer {
             return None;
         }
         let parts = ctx.extensions.get::<axum::http::request::Parts>()?;
-        let text = self.bundles.command_doc(&base_url(&parts.headers), name)?;
+        let text = self
+            .bundles
+            .command_doc(visible.snapshot(), &base_url(&parts.headers), name)?;
         Some(ReadResourceResult::new(vec![
             ResourceContents::text(text, format!("bundle://{name}"))
                 .with_mime_type("text/markdown"),
@@ -263,7 +247,7 @@ impl SkillServer {
 }
 
 /// Log that the caller fetched `skill`, for usage stats.
-fn log_use(ctx: &RequestContext<RoleServer>, method: &str, skill: &Skill) {
+fn log_use(ctx: &RequestContext<RoleServer>, visible: &Visible, method: &str, skill: &Skill) {
     let caller = ctx
         .extensions
         .get::<axum::http::request::Parts>()
@@ -276,6 +260,7 @@ fn log_use(ctx: &RequestContext<RoleServer>, method: &str, skill: &Skill) {
     tracing::info!(
         method,
         skill = %skill.frontmatter.name,
+        skillset = visible.skillset_of(&skill.uri),
         uri = %skill.uri,
         auth,
         oid = user.and_then(|u| u.oid.as_deref()),
@@ -326,111 +311,24 @@ pub struct AppConfig {
     pub bundle: BundleConfig,
 }
 
-/// Load the skills and the optional `skillset.yaml` from `dir`. Call once at
-/// startup.
+/// Load the skills and the optional `skillset.yaml` from `dir`, as the one
+/// skill set. Call once at startup.
 pub fn load_catalog(dir: &Path) -> anyhow::Result<Arc<Catalog>> {
-    Ok(Arc::new(Catalog::load(dir)?))
+    let limits = Limits {
+        multi: false,
+        max_bytes: u64::MAX,
+    };
+    Ok(Arc::new(Catalog::from_dirs(&[dir.to_path_buf()], &limits)?))
 }
 
-/// Timing knobs for [`Refresher`].
-#[derive(Debug, Clone)]
-pub struct RefreshConfig {
-    /// Minimum time between two refresh starts. Zero checks on every request.
-    pub interval: Duration,
-    /// How long a request waits for an in-flight refresh before using the
-    /// current skills.
-    pub wait: Duration,
-    /// Upper bound for one refresh (fetch + reload).
-    pub task_timeout: Duration,
-}
-
-/// Keeps a [`Catalog`] in sync with a [`SkillSource`], driven by requests.
-///
-/// There is no timer: Lambda freezes between invocations. Instead each request
-/// starts a refresh once `interval` has passed, waits up to `wait` for it, and
-/// otherwise goes on with the current skills while the task keeps running
-/// (and later requests wait on that same task rather than starting another).
-pub struct Refresher {
-    catalog: Arc<Catalog>,
-    source: Arc<dyn SkillSource>,
-    config: RefreshConfig,
-    state: Mutex<RefreshState>,
-}
-
-struct RefreshState {
-    etag: Option<String>,
-    last_start: Instant,
-    inflight: Option<watch::Receiver<bool>>,
-}
-
-impl Refresher {
-    /// `etag` is the version `catalog` was loaded from.
-    pub fn new(
-        catalog: Arc<Catalog>,
-        source: Arc<dyn SkillSource>,
-        etag: Option<String>,
-        config: RefreshConfig,
-    ) -> Arc<Self> {
-        Arc::new(Self {
-            catalog,
-            source,
-            config,
-            state: Mutex::new(RefreshState {
-                etag,
-                last_start: Instant::now(),
-                inflight: None,
-            }),
-        })
-    }
-
-    /// Start a refresh if one is due, then wait (bounded) for the in-flight one.
-    pub(crate) async fn maybe_refresh(self: &Arc<Self>) {
-        let rx = {
-            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-            match &state.inflight {
-                Some(rx) => Some(rx.clone()),
-                None if state.last_start.elapsed() >= self.config.interval => {
-                    // Stamp the start, not the end, so a slow or failing
-                    // source is retried once per interval, not per request.
-                    state.last_start = Instant::now();
-                    let (tx, rx) = watch::channel(false);
-                    state.inflight = Some(rx.clone());
-                    tokio::spawn(self.clone().run(state.etag.clone(), tx));
-                    Some(rx)
-                }
-                None => None,
-            }
-        };
-        if let Some(mut rx) = rx {
-            let _ = tokio::time::timeout(self.config.wait, rx.wait_for(|done| *done)).await;
-        }
-    }
-
-    async fn run(self: Arc<Self>, etag: Option<String>, done: watch::Sender<bool>) {
-        let outcome = tokio::time::timeout(self.config.task_timeout, async {
-            let Some(etag) = self.source.fetch(etag).await? else {
-                return anyhow::Ok(None);
-            };
-            let catalog = self.catalog.clone();
-            tokio::task::spawn_blocking(move || catalog.reload()).await??;
-            Ok(Some(etag))
-        })
-        .await;
-
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        match outcome {
-            Ok(Ok(Some(etag))) => {
-                tracing::info!(%etag, skills = self.catalog.skill_count(), "skills reloaded");
-                state.etag = Some(etag);
-            }
-            Ok(Ok(None)) => tracing::debug!("skills unchanged"),
-            Ok(Err(e)) => tracing::warn!(error = %format!("{e:#}"), "skills refresh failed"),
-            Err(_) => tracing::warn!("skills refresh timed out"),
-        }
-        state.inflight = None;
-        drop(state);
-        done.send_replace(true);
-    }
+/// Load several directories, each one skill set with a `skillset.yaml` of its
+/// own, and check that no skill is in more than one. Call once at startup.
+pub fn load_catalogs(dirs: &[std::path::PathBuf]) -> anyhow::Result<Arc<Catalog>> {
+    let limits = Limits {
+        multi: true,
+        max_bytes: u64::MAX,
+    };
+    Ok(Arc::new(Catalog::from_dirs(dirs, &limits)?))
 }
 
 /// Build the axum app: `/healthz`, `/version` and `/bundle/{name}` (open; the
@@ -457,7 +355,8 @@ pub fn build_router(
         AllowedHosts::List(hosts) => transport.with_allowed_hosts(hosts),
     };
 
-    let bundles = Bundles::new(config.bundle, skills.unfiltered().clone());
+    let bundles = Bundles::new(config.bundle, skills.clone());
+    let listed = skills.clone();
     let served = bundles.clone();
     let mcp = StreamableHttpService::new(
         move || Ok(SkillServer::new(skills.clone(), served.clone())),
@@ -476,7 +375,7 @@ pub fn build_router(
 
     let router = Router::new()
         .route("/healthz", get(|| async { "ok" }))
-        .route("/version", get(|| async { GIT_SHA }))
+        .route("/version", get(version).with_state(listed))
         .merge(bundle::routes(bundles))
         .merge(protected);
     Ok(router.merge(oauth.unwrap_or_default()))
@@ -487,144 +386,46 @@ async fn refresh(State(refresher): State<Arc<Refresher>>, req: Request, next: Ne
     next.run(req).await
 }
 
+/// The build's git SHA as plain text. A client that sends
+/// `Accept: application/json` also gets the archives: those being served,
+/// with their skill set name, version and ETag, and those still pending.
+async fn version(State(catalog): State<Arc<Catalog>>, headers: HeaderMap) -> Response {
+    let wants_json = headers
+        .get(header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.contains("application/json"));
+    if !wants_json {
+        return GIT_SHA.into_response();
+    }
+    let snapshot = catalog.snapshot();
+    let mut archives: Vec<(usize, serde_json::Value)> = Vec::new();
+    for set in &snapshot.sets {
+        archives.push((
+            set.slot,
+            serde_json::json!({
+                "slot": set.slot,
+                "state": "loaded",
+                "skillset": set.name,
+                "version": set.version,
+                "etag": set.etag,
+                "skills": set.members.len(),
+            }),
+        ));
+    }
+    for pending in &snapshot.pending {
+        archives.push((
+            pending.slot,
+            serde_json::json!({"slot": pending.slot, "state": "pending"}),
+        ));
+    }
+    archives.sort_by_key(|(slot, _)| *slot);
+    let archives: Vec<serde_json::Value> = archives.into_iter().map(|(_, v)| v).collect();
+    Json(serde_json::json!({"gitSha": GIT_SHA, "archives": archives})).into_response()
+}
+
 #[cfg(test)]
 mod tests {
-    use std::{
-        fs,
-        path::PathBuf,
-        sync::atomic::{AtomicUsize, Ordering},
-    };
-
     use super::*;
-
-    /// Serves version `next` (a single skill of that name) after `delay`.
-    struct FakeSource {
-        root: PathBuf,
-        next: Mutex<String>,
-        delay: Duration,
-        fail: bool,
-        calls: AtomicUsize,
-    }
-
-    impl FakeSource {
-        fn write(root: &Path, name: &str) {
-            let _ = fs::remove_dir_all(root);
-            fs::create_dir_all(root.join(name)).unwrap();
-            fs::write(
-                root.join(name).join("SKILL.md"),
-                format!("---\nname: {name}\ndescription: test\n---\n"),
-            )
-            .unwrap();
-        }
-    }
-
-    impl SkillSource for FakeSource {
-        fn root(&self) -> &Path {
-            &self.root
-        }
-
-        fn fetch(&self, etag: Option<String>) -> BoxFuture<'_, anyhow::Result<Option<String>>> {
-            Box::pin(async move {
-                self.calls.fetch_add(1, Ordering::SeqCst);
-                tokio::time::sleep(self.delay).await;
-                anyhow::ensure!(!self.fail, "boom");
-                let next = self.next.lock().unwrap().clone();
-                if etag.as_deref() == Some(next.as_str()) {
-                    return Ok(None);
-                }
-                Self::write(&self.root, &next);
-                Ok(Some(next))
-            })
-        }
-    }
-
-    struct Fixture {
-        _tmp: tempfile::TempDir,
-        source: Arc<FakeSource>,
-        catalog: Arc<Catalog>,
-        refresher: Arc<Refresher>,
-    }
-
-    /// Catalog loaded with skill `old`; the source will serve `new`.
-    fn fixture(interval: Duration, delay: Duration, fail: bool) -> Fixture {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().join("skills");
-        FakeSource::write(&root, "old");
-        let catalog = load_catalog(&root).unwrap();
-        let source = Arc::new(FakeSource {
-            root,
-            next: Mutex::new("new".into()),
-            delay,
-            fail,
-            calls: AtomicUsize::new(0),
-        });
-        let refresher = Refresher::new(
-            catalog.clone(),
-            source.clone(),
-            Some("old".into()),
-            RefreshConfig {
-                interval,
-                wait: Duration::from_millis(200),
-                task_timeout: Duration::from_secs(5),
-            },
-        );
-        Fixture {
-            _tmp: tmp,
-            source,
-            catalog,
-            refresher,
-        }
-    }
-
-    fn names(catalog: &Catalog) -> Vec<String> {
-        catalog
-            .unfiltered()
-            .skills()
-            .into_iter()
-            .map(|s| s.frontmatter.name.to_string())
-            .collect()
-    }
-
-    const DUE: Duration = Duration::from_millis(1);
-
-    #[tokio::test]
-    async fn fast_refresh_is_seen_by_the_same_request() {
-        let f = fixture(DUE, Duration::ZERO, false);
-        tokio::time::sleep(DUE).await;
-        f.refresher.maybe_refresh().await;
-        assert_eq!(names(&f.catalog), ["new"]);
-    }
-
-    #[tokio::test]
-    async fn slow_refresh_serves_old_then_next_request_joins_it() {
-        let f = fixture(Duration::from_secs(3600), Duration::from_millis(300), false);
-        // Force the first refresh to be due.
-        f.refresher.state.lock().unwrap().last_start -= Duration::from_secs(3600);
-
-        f.refresher.maybe_refresh().await; // waits 200ms, task needs 300ms
-        assert_eq!(names(&f.catalog), ["old"]);
-
-        f.refresher.maybe_refresh().await; // joins the in-flight task
-        assert_eq!(names(&f.catalog), ["new"]);
-        assert_eq!(f.source.calls.load(Ordering::SeqCst), 1);
-    }
-
-    #[tokio::test]
-    async fn failing_refresh_keeps_old_skills() {
-        let f = fixture(DUE, Duration::ZERO, true);
-        tokio::time::sleep(DUE).await;
-        f.refresher.maybe_refresh().await;
-        assert_eq!(names(&f.catalog), ["old"]);
-        assert!(f.refresher.state.lock().unwrap().inflight.is_none());
-    }
-
-    #[tokio::test]
-    async fn no_refresh_within_interval() {
-        let f = fixture(Duration::from_secs(3600), Duration::ZERO, false);
-        f.refresher.maybe_refresh().await;
-        assert_eq!(f.source.calls.load(Ordering::SeqCst), 0);
-        assert_eq!(names(&f.catalog), ["old"]);
-    }
 
     #[test]
     fn parses_allowed_hosts() {

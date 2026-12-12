@@ -55,6 +55,25 @@ variable "skills_key" {
   default     = "skills.tar.gz"
 }
 
+variable "skills_keys" {
+  description = <<-EOT
+    S3 mode: object keys of several skills tarballs, one skill set each. Every
+    tarball needs a skillset.yaml that names it, and no skill may be served by
+    more than one of them. Empty (default): the single tarball at skills_key.
+    skills_max_mb then bounds all of them together.
+  EOT
+  type        = list(string)
+  default     = []
+  validation {
+    condition = (
+      length(var.skills_keys) <= 16 &&
+      length(distinct(var.skills_keys)) == length(var.skills_keys) &&
+      alltrue([for key in var.skills_keys : length(key) > 0 && key == trimspace(key) && !strcontains(key, ",")])
+    )
+    error_message = "skills_keys must hold at most 16 distinct, non-empty keys without commas or surrounding spaces."
+  }
+}
+
 variable "skills_refresh_secs" {
   description = "S3 mode: minimum seconds between update checks (0 = cold start only)."
   type        = number

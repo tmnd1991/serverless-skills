@@ -123,7 +123,7 @@ flowchart LR
 |---|---|---|
 | Function URL | AWS Lambda Function URL (`NONE`, `BUFFERED`) | Public HTTPS endpoint. No AWS auth; the app checks the token. |
 | LWA extension | AWS Lambda Web Adapter, arm64 layer (version set in `lwa_layer_version`, kept current by Renovate) | Turns Lambda invocations into HTTP requests to the app on port 8080. Waits for `/healthz` before it sends traffic. |
-| bootstrap | Rust, axum 0.8, rmcp 3.12 | The MCP server. Routes: `GET /healthz` (open), `GET /version` (open, build git SHA), `POST /mcp` (static or Entra bearer token), `GET /bundle/{name}` (open; a signed URL replaces the token). Only with Entra configured, open: `GET /.well-known/oauth-protected-resource`, `GET /.well-known/oauth-protected-resource/mcp`, `GET /.well-known/oauth-authorization-server`, `GET /oauth/authorize` (`302` to Entra without `resource`), `POST /oauth/token` (forwarded to Entra without `resource`). Unknown paths answer `404`. Holds the skills catalog in memory. |
+| bootstrap | Rust, axum 0.8, rmcp 3.12 | The MCP server. Routes: `GET /healthz` (open), `GET /version` (open, build git SHA; with `Accept: application/json` also the loaded and pending archives), `POST /mcp` (static or Entra bearer token), `GET /bundle/{name}` (open; a signed URL replaces the token). Only with Entra configured, open: `GET /.well-known/oauth-protected-resource`, `GET /.well-known/oauth-protected-resource/mcp`, `GET /.well-known/oauth-authorization-server`, `GET /oauth/authorize` (`302` to Entra without `resource`), `POST /oauth/token` (forwarded to Entra without `resource`). Unknown paths answer `404`. Holds the skills catalog in memory. |
 | Skills bucket | Amazon S3, versioning on, public access blocked | Stores `skills.tar.gz` in S3 mode. Created only when `skills_source = "s3"`. |
 | Log group | CloudWatch Logs | `/aws/lambda/<function_name>`, 14-day retention. |
 
@@ -146,18 +146,21 @@ Lambda runs.
 
 | Module | Responsibility | Boundaries |
 |---|---|---|
-| `src/main.rs` | Reads env vars, builds `Auth` (fails on no mechanism or a partial `ENTRA_*` set), derives the Entra URLs from `ENTRA_TENANT_ID`, picks bundled or S3 mode, loads the catalog once, serves on `0.0.0.0:$PORT`, handles SIGTERM/Ctrl-C. | The only place that reads env vars, except AWS region and credentials, which `S3Source::new` resolves through `aws_config`. No request logic. |
-| `src/lib.rs` | `SkillServer` (rmcp `ServerHandler`), `build_router` (routes, transport config, middleware), `Refresher` (request-driven S3 refresh), `AllowedHosts`, `AppConfig` (`auth: Auth`, `allowed_hosts`, `bundle: BundleConfig`), `GIT_SHA`. Re-exports `Auth`, `BearerToken`, `BoxFuture`, `BundleConfig`, `Catalog`, `EntraConfig`, `S3Source`, `SigningKey` and `SkillSource`. | Owns the HTTP and MCP contract. Depends on `auth`, `bundle`, `catalog`, `entra`, `filter`, `http`, `oauth`, `skillset` and `source`, which are private modules. |
+| `src/main.rs` | Reads env vars, builds `Auth` (fails on no mechanism or a partial `ENTRA_*` set), derives the Entra URLs from `ENTRA_TENANT_ID`, picks bundled or S3 mode and one or several archives (`SKILLS_*_URI(S)`, `SKILLS_DIR(S)`), loads the catalog once, serves on `0.0.0.0:$PORT`, handles SIGTERM/Ctrl-C. | The only place that reads env vars, except AWS region and credentials, which `S3Source::new` resolves through `aws_config`. No request logic. |
+| `src/lib.rs` | `SkillServer` (rmcp `ServerHandler`), `build_router` (routes, transport config, middleware, `/version`), `load_catalog` and `load_catalogs` (directories), `AllowedHosts`, `AppConfig` (`auth: Auth`, `allowed_hosts`, `bundle: BundleConfig`), `GIT_SHA`. Re-exports `ArchiveConfig`, `Auth`, `BearerToken`, `BoxFuture`, `BundleConfig`, `Catalog`, `EntraConfig`, `Fetched`, `RefreshConfig`, `Refresher`, `S3Source`, `SigningKey` and `SkillSource`. | Owns the HTTP and MCP contract. Each request takes one snapshot of the catalog and reads only from it. Depends on `auth`, `bundle`, `catalog`, `entra`, `filter`, `http`, `keys`, `oauth`, `refresh`, `skillset`, `source` and `validate`, which are private modules. |
 | `src/auth.rs` | `BearerToken` newtype (non-empty, `Debug` prints `[REDACTED]`), the `Auth` enum (`Static`, `Entra`, `Both`) and the `require_auth` middleware: static token first (constant-time compare), then Entra. Maps outcomes to `401`, `403` and `503`. | Knows nothing about MCP or skills. |
 | `src/entra.rs` | `EntraConfig` (`issuer`, `jwks_url`, `authorize_url`, `token_url`, `client_id`, `required_role`, `scope`) and token validation: RS256 only, exact `iss` and `aud`, `exp`/`nbf` with 60 s leeway, required role in `roles`. JWKS cache with lazy fetch and rate-limited refetch. | Takes URLs, not a tenant ID (`main.rs` derives them). Knows nothing about MCP. |
 | `src/oauth.rs` | Open routes, mounted only with Entra: Protected Resource Metadata (RFC 9728), authorization-server metadata, `/oauth/authorize` redirect and `/oauth/token` forwarding, both without `resource`. | Stateless: stores nothing, logs only the token response status. |
-| `src/bundle.rs` | `SigningKey` and `BundleConfig`, URL signing and checking, the open `/bundle/{name}` route and its `tar.gz`, the block appended to `SKILL.md` and the text of `bundle://<name>`. | Reads file bytes and permission bits from `skills_root`; the catalog decides which files exist. |
+| `src/bundle.rs` | `SigningKey` and `BundleConfig`, URL signing and checking, the open `/bundle/{name}` route and its `tar.gz`, the block appended to `SKILL.md` and the text of `bundle://<name>`. | Finds the skill set that serves the skill in the current snapshot and reads file bytes and permission bits from that skill set's directory; the catalog decides which files exist. |
 | `src/http.rs` | `base_url`: builds `<base>` from `X-Forwarded-Proto` (default `http`) and `Host`. | Shared by `lib.rs` and `oauth.rs`. |
-| `src/catalog.rs` | `Catalog`: the rmcp `SkillCatalog` of the skills root plus the skill set members from `skillset.yaml`. Loads and reloads both; the manifest is read first, so an invalid one keeps the old skills. | Reads the skills root only. Knows nothing about HTTP or auth. |
-| `src/skillset.rs` | Parses the optional `skillset.yaml` ([ADR 0003](documents/architecture/adr/0003-skill-set-manifest.md)) into `Members`: every skill, or the skills its `skills` globs allow. Deserializes into types that `build.rs` generates from `schemas/skillset.v1.schema.json`, which validate `manifestVersion`, `name` and `version`. Checks in Rust only what the generated types do not: a non-empty `skills` list and the glob syntax. Drops `name` and `version`. | No manifest means every skill. Narrows visibility only; it is not access control. |
-| `src/filter.rs` | `SkillFilter` parses `?skills=` globs (`!` excludes). `Visible` decides which skills and URIs a request may see: skill set members that pass the filter. Invalid pattern → `-32602`. | Pure logic, no I/O. Narrows visibility only; it is not access control. |
-| `src/source.rs` | `SkillSource` trait and `S3Source`. Unpacks the S3 response stream safely into a staging dir under `/tmp` (no tarball on disk), then swaps it in for the root. Refuses a tarball whose regular files exceed `SKILLS_MAX_MB`. | Extension point for new skill sources: implement `SkillSource` (`root`, `fetch(etag)`). Knows nothing about MCP. |
-| `tests/http.rs` | Starts the real router on a random port. Checks open routes, static and Entra auth against a fake Entra server (JWKS and token endpoint), the OAuth routes, `skills/list`, `resources/read`, the filter and the skill set manifest. Signs tokens with the test-only keys in `tests/fixtures/entra/`. | Uses the public library API only. |
+| `src/catalog.rs` | `Skillset` (one loaded archive: its rmcp `SkillCatalog`, manifest, member skills, directory), `Snapshot` (every loaded skill set, the pending archives, the routing of skill URIs) and `Catalog` (the current snapshot, swapped whole). | Knows nothing about HTTP, auth or S3. A snapshot is never changed after it is built. |
+| `src/keys.rs` | `NameKey`: NFKC and lowercase form of names and URIs, with path ancestry. | Comparison only. Messages print the original spelling. |
+| `src/skillset.rs` | Parses the optional `skillset.yaml` ([ADR 0003](documents/architecture/adr/0003-skill-set-manifest.md)) into a `Manifest`: `name`, `version` and `Members` (every skill, or the skills its `skills` globs allow). Deserializes into types that `build.rs` generates from `schemas/skillset.v1.schema.json`, which validate `manifestVersion`, `name` and `version`. Checks in Rust only what the generated types do not: a non-empty `skills` list and the glob syntax. | No manifest means every skill and no name. Narrows visibility only; it is not access control. |
+| `src/filter.rs` | `SkillFilter` parses globs (`!` excludes). `RequestFilter` parses `?skills=`: `@<skillset>` tokens (exact names) and the patterns inside them. `Visible` decides which skills and URIs a request may see and routes each URI to the skill set that serves it. Invalid filter or unknown skill set → `-32602`. | Pure logic over a snapshot, no I/O. Narrows visibility only; it is not access control. |
+| `src/validate.rs` | The rules for serving several archives: unique and selectable skill set names, no skill name in two archives, no skill root nested across archives, total size. Also the in-archive duplicate check. Reports every problem, sorted, up to 20. | Pure checks over loaded skill sets. |
+| `src/refresh.rs` | `Refresher`: cold start (`start`) and request-driven refresh. Fetches all archives in parallel, builds the next snapshot, validates it, swaps it in. Pending archives, rejected versions, per-archive ETags. `RefreshConfig`, `ArchiveConfig`. | Uses `SkillSource` only. Takes the ETag from the loaded skill set, so a rejected version is never recorded. |
+| `src/source.rs` | `SkillSource` trait (`id`, `fetch(etag, dest, max_bytes)`), `Fetched` and `S3Source`. Unpacks the S3 response stream safely into the directory it is given (no tarball on disk). Refuses a tarball whose regular files exceed the byte budget. | Extension point for new skill sources. Knows nothing about MCP, skill sets or where the directory lives. |
+| `tests/http.rs` | Starts the real router on a random port. Checks open routes, static and Entra auth against a fake Entra server (JWKS and token endpoint), the OAuth routes, `skills/list`, `resources/read`, the filter, the skill set manifest, several skill sets with `@skillset`, and `/version` with a pending archive. Signs tokens with the test-only keys in `tests/fixtures/entra/`. | Uses the public library API only. |
 
 Middleware order on `/mcp`: `require_auth` runs first, then `refresh` (S3 mode with `SKILLS_REFRESH_SECS` > 0), then
 the rmcp `StreamableHttpService`. Requests that fail auth (`401`, `403`, `503`) never trigger S3 calls. Both
@@ -183,15 +186,26 @@ flowchart TD
 
 Invariants:
 
-- The catalog (`rmcp::SkillCatalog`) is an in-memory snapshot of every file's bytes. A reload
-  swaps the whole snapshot. The skill set is swapped right after it, so for a moment a request
-  can see the new skills with the old skill set. Only `GET /bundle/{name}` reads skill files from disk.
+- Each skill set holds an `rmcp::SkillCatalog`, an in-memory copy of every file's bytes. The
+  served state is one `Snapshot` of all skill sets. A refresh builds the next snapshot beside it
+  and swaps it in once, so a request never sees skills of one version with the skill set of
+  another, or one archive new and the other old. Each version is unpacked into its own directory
+  under `/tmp/skills`. The directory is removed when the last request that holds the snapshot is
+  done. Only `GET /bundle/{name}` reads skill files from disk.
+- After manifest filtering, no skill name is served by two archives, no two skill sets share a
+  name, and no member skill root lies inside the root of another archive's member skill. The
+  check runs at cold start and on every candidate snapshot, and a snapshot that fails is not
+  served.
+- A skill set has at least one member skill and no name twice among its members.
 - A skill's `name` frontmatter must equal its folder name, otherwise rmcp rejects the skill.
 - The transport is stateless: `NeverSessionManager`, `json_response = true`, no SSE keep-alive.
 - At most one refresh runs at a time. Its start time is stamped before it runs, so a failing
   source is retried once per interval, not once per request.
 - A failed refresh (S3 error, timeout, bad archive, tarball over `SKILLS_MAX_MB`, invalid
-  `skillset.yaml`) keeps the old catalog and skill set.
+  `skillset.yaml`, an overlap) keeps the old snapshot. With several archives, updates of served
+  archives apply together or not at all; an archive that was not served yet is admitted alone
+  and never evicts a served skill. A version that is refused is not recorded, so it is fetched
+  again.
 - The tarball never sits in memory: it is streamed to `/tmp` and deleted after the unpack.
 
 # 4. Deployment
@@ -302,8 +316,9 @@ flowchart TB
 
 - Logs: JSON on stdout via `tracing`, filter `RUST_LOG` (default `info,rmcp=warn`), into a
   CloudWatch log group with 14-day retention.
-- Key events: catalog loaded (count, source, ETag), `starting` (allowed hosts, git SHA),
-  `skills reloaded`, `skills refresh failed`, `skills refresh timed out`, `jwks fetch failed`,
+- Key events: `skills catalog loaded` (skill and archive count), `skills loaded` and
+  `skills reloaded` (per skill set: name, version, ETag, skills), `skill archive not loaded yet`,
+  `starting` (allowed hosts, git SHA), `skills refresh failed`, `skills refresh timed out`, `jwks fetch failed`,
   `token request forwarded` (status only), `token endpoint unreachable`.
 - Version: `GET /version` returns the git SHA of the build (`-dirty` suffix for uncommitted
   builds). The MCP server info version is `<crate version>+<sha>`.
@@ -316,13 +331,16 @@ flowchart TB
 - S3 refresh failures and timeouts keep the old skills. The next attempt is one interval later.
 - A refresh is capped at `2 × SKILLS_FETCH_TIMEOUT_SECS`. A request waits at most
   `SKILLS_REFRESH_WAIT_MS` for it, then is served with the current skills.
-- Unpacking goes to a staging dir and is swapped in only on success.
+- Unpacking goes to a new directory and is served only if the whole snapshot is valid; a refused
+  version's directory is deleted.
 - Memory: `SKILLS_MAX_MB` (default 30% of `memory_size`) refuses a tarball that would not fit
   twice in memory, instead of an out-of-memory kill (README § Skill set size).
-- Cold start in S3 mode fails if the tarball cannot be fetched: the process exits before it
+- Cold start in S3 mode fails if no tarball can be fetched: the process exits before it
   listens and the request gets a 5xx. This is accepted. Lambda keeps no failed init, so the next
-  request runs a fresh cold start, and the first one after the tarball is published (or S3 is
-  reachable again) serves it. There is no bundled fallback.
+  request runs a fresh cold start, and the first one after a tarball is published (or S3 is
+  reachable again) serves it. There is no bundled fallback. With several tarballs, one that
+  cannot be fetched or unpacked is left pending and the others are served; one that unpacks
+  but is invalid, an overlap, or a total over `SKILLS_MAX_MB` fails the start.
 - Skills rollback: restore an older S3 object version (S3 mode), or redeploy an older build
   (bundled mode).
 
@@ -345,6 +363,7 @@ revised decisions as ADRs with the `lab-architecture-decision-records` skill.
 | D9 | `MCP_ALLOWED_HOSTS = *` by default on Lambda | Accepted | The Function URL host is known only after the function exists; the token is the access control. |
 | D10 | Skill files reach the client through a signed bundle URL served from `bundle://<name>`; `SKILL.md` gets a fixed pointer to it | Accepted | No client writes MCP resources to disk and the shell holds no token: [ADR 0002](documents/architecture/adr/0002-skill-files-via-signed-bundle-url.md). |
 | D11 | An optional `skillset.yaml` at the skills root names and versions the skill set and may narrow its skills with globs | Accepted | The publisher, not each client, decides which skills a root serves: [ADR 0003](documents/architecture/adr/0003-skill-set-manifest.md). |
+| D12 | Several archives, each one skill set; no skill may be served by two of them; archives that cannot be fetched at cold start stay pending | Accepted | One tarball per team or purpose, checked as a whole before it is served: [ADR 0005](documents/architecture/adr/0005-several-skill-archives.md). |
 
 # 8. Risks and Technical Debt
 
@@ -353,13 +372,12 @@ revised decisions as ADRs with the `lab-architecture-decision-records` skill.
 | R1 | Risk | The Terraform state is in S3 and holds the bearer token and the bundle signing key in clear text: whoever reads the state bucket has both. Lost state also loses the deployment's tracking. | <!-- TODO(owner) --> | The state bucket is private, encrypted and versioned, and the backend locks the state. |
 | R2 | Risk | The static token is shared by all its clients. It has no per-client identity, revocation or audit. A leak exposes every skill until rotation. Terraform always sets it, also with Entra configured. | <!-- TODO(owner) --> | Use Entra ID for per-user identity and role-based revocation (README § Entra ID). Rotate the static token with `-replace=random_password.bearer`. |
 | R3 | Risk | Terraform sets `MCP_ALLOWED_HOSTS` to `*` by default, which disables the rmcp DNS-rebinding check. | <!-- TODO(owner) --> | Pin `allowed_hosts` to the Function URL host after the first apply (README § Host allowlist). |
-| R4 | Risk | S3 mode: cold starts fail until the tarball is published, and whenever S3 is unreachable at cold start. Accepted: each failing request costs a cold start, and the first request after the tarball appears recovers (§ 6.3). | <!-- TODO(owner) --> | Publish the tarball right after the first apply. |
+| R4 | Risk | S3 mode: cold starts fail until a tarball is published (with several, until at least one is), and whenever S3 is unreachable at cold start. With several tarballs, one that is missing stays pending: its skills are absent until a refresh finds it. Accepted: each failing request costs a cold start, and the first request after the tarball appears recovers (§ 6.3). | <!-- TODO(owner) --> | Publish the tarball right after the first apply. |
 | R6 | Debt | README says to commit `.terraform.lock.hcl`, but `.gitignore` ignores `terraform/.terraform.lock.hcl`. | <!-- TODO(owner) --> | Decide one rule and align README and `.gitignore`. |
-| R8 | Risk | The whole skill tree is held in memory, twice during a refresh. At 256 MB this fits about 76 MB of skill files. A larger S3 tarball is refused: warm instances keep the old skills, cold starts fail. | <!-- TODO(owner) --> | `SKILLS_MAX_MB` bounds the unpacked size (default 30% of `memory_size`). Raise `memory_size` for larger skill sets. rmcp skips skills over its per-skill file/byte limits. |
+| R8 | Risk | The whole skill tree is held in memory, twice during a refresh. At 256 MB this fits about 76 MB of skill files. `SKILLS_MAX_MB` covers all tarballs together. A larger set is refused: warm instances keep the old skills, cold starts fail. | <!-- TODO(owner) --> | `SKILLS_MAX_MB` bounds the unpacked size (default 30% of `memory_size`). Raise `memory_size` for larger skill sets. rmcp skips skills over its per-skill file/byte limits. |
 | R9 | Risk | The Entra login depends on current Claude Code and Entra behaviour, verified with Claude Code 2.1.332 (docs/facts/claude-code/, docs/facts/entra-id/). A client that starts to check the metadata `issuer` against the token `iss`, or other changes, can break the pass-through. | <!-- TODO(owner) --> | Behaviour pinned in KB facts with the Claude Code version. The static token keeps working. |
 | R10 | Risk | A leaked bundle URL downloads one skill until `exp`. A compromised skills source can now ship scripts that the agent runs, not only text. Every deployment needs `BUNDLE_SIGNING_KEY`, or it does not start. | <!-- TODO(owner) --> | Short TTL, one skill per URL, read-only route. The bucket is private and versioned; Claude Code asks before running scripts unless the user allows them. |
-| R11 | Risk | S3 mode: `/bundle` never refreshes the catalog, and each warm instance has its own. After a publish, a link from an updated instance can reach an old one, which answers `404` for a new skill or sends the old files of an updated skill. | <!-- TODO(owner) --> | Accepted: skills change about once a day. An `/mcp` request that refreshes the old instance, or its replacement, ends the mismatch. Revisit if publishes become frequent. |
-| R12 | Risk | S3 mode: `/bundle` takes the file list from the catalog and the bytes from disk, and a refresh replaces the files before it reloads the catalog. A download in that window can answer `500` or mix two versions of a skill. If the reload fails, the mismatch lasts until a later refresh succeeds. | <!-- TODO(owner) --> | Accepted: skills change about once a day, so the window is rare. Download again after the refresh. |
+| R11 | Risk | S3 mode: `/bundle` never refreshes the catalog (it reads the current snapshot, so it never mixes versions on one instance), and each warm instance has its own. After a publish, a link from an updated instance can reach an old one, which answers `404` for a new skill or sends the old files of an updated skill. | <!-- TODO(owner) --> | Accepted: skills change about once a day. An `/mcp` request that refreshes the old instance, or its replacement, ends the mismatch. Revisit if publishes become frequent. |
 
 ## 8.1 Limitations
 

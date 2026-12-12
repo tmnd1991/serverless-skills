@@ -6,7 +6,6 @@ use std::{
     collections::HashMap,
     fmt, fs,
     num::NonZeroU64,
-    path::PathBuf,
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -21,12 +20,11 @@ use axum::{
 };
 use flate2::{Compression, write::GzEncoder};
 use hmac::{Hmac, KeyInit, Mac};
-use rmcp::{
-    handler::server::skill_catalog::SkillCatalog,
-    model::{Skill, SkillResources},
-};
+use rmcp::model::{Skill, SkillResources};
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
+
+use crate::catalog::{Catalog, Skillset, Snapshot};
 
 /// Shortest accepted signing key.
 const MIN_KEY_BYTES: usize = 32;
@@ -53,25 +51,22 @@ impl fmt::Debug for SigningKey {
     }
 }
 
-/// How bundle URLs are signed and where the skill files live.
+/// How bundle URLs are signed.
 #[derive(Debug, Clone)]
 pub struct BundleConfig {
     /// Key that signs and checks the URLs.
     pub key: SigningKey,
     /// Seconds a signed URL stays valid.
     pub ttl_secs: NonZeroU64,
-    /// The directory the skills catalog was loaded from. The archive reads
-    /// file bytes and permission bits from here.
-    pub skills_root: PathBuf,
 }
 
 pub(crate) struct Bundles {
     config: BundleConfig,
-    catalog: Arc<SkillCatalog>,
+    catalog: Arc<Catalog>,
 }
 
 impl Bundles {
-    pub(crate) fn new(config: BundleConfig, catalog: Arc<SkillCatalog>) -> Arc<Self> {
+    pub(crate) fn new(config: BundleConfig, catalog: Arc<Catalog>) -> Arc<Self> {
         Arc::new(Self { config, catalog })
     }
 
@@ -93,9 +88,14 @@ impl Bundles {
         valid && now <= exp
     }
 
-    fn skill(&self, name: &str) -> Option<Skill> {
-        let found = self.catalog.get_skill(&format!("skill://{name}/SKILL.md"));
-        found.ok().map(|result| result.skill)
+    /// The skill called `name` and the skill set that serves it. The skill
+    /// set's files on disk are what the archive reads, so both come from one
+    /// snapshot.
+    fn skill<'a>(&self, snapshot: &'a Snapshot, name: &str) -> Option<(&'a Skillset, Skill)> {
+        let uri = format!("skill://{name}/SKILL.md");
+        let set = snapshot.sets.get(snapshot.owner(&uri)?)?;
+        let found = set.catalog.get_skill(&uri);
+        found.ok().map(|result| (set.as_ref(), result.skill))
     }
 
     /// Paths, relative to the skill folder, of every file of skill `name`.
@@ -103,15 +103,14 @@ impl Bundles {
     /// directories during the walk: a partial archive must not look complete.
     /// Walks the directories because the URIs in `Skill::resources` are
     /// percent-encoded.
-    fn files(&self, name: &str) -> Option<Vec<String>> {
-        self.skill(name)?;
+    fn files(set: &Skillset, name: &str) -> Option<Vec<String>> {
         let mut files = Vec::new();
         let mut dirs = vec![Dir {
             uri: format!("skill://{name}"),
             path: String::new(),
         }];
         while let Some(dir) = dirs.pop() {
-            let listing = self.catalog.read_resource_directory(&dir.uri).ok()?;
+            let listing = set.catalog.read_resource_directory(&dir.uri).ok()?;
             for child in listing.resources {
                 let path = if dir.path.is_empty() {
                     child.name.clone()
@@ -119,6 +118,10 @@ impl Bundles {
                     format!("{}/{}", dir.path, child.name)
                 };
                 if child.is_directory() {
+                    // A nested skill that skillset.yaml hides is not shipped.
+                    if set.roots.iter().any(|r| !r.member && r.uri == child.uri) {
+                        continue;
+                    }
                     dirs.push(Dir {
                         uri: child.uri,
                         path,
@@ -135,10 +138,14 @@ impl Bundles {
     /// `tar.gz` of skill `name`, entries under `skills/<name>/`. Bytes and
     /// permission bits come from the files on disk; none is forced.
     fn archive(&self, name: &str) -> anyhow::Result<Option<Vec<u8>>> {
-        let Some(files) = self.files(name) else {
+        let snapshot = self.catalog.snapshot();
+        let Some((set, _)) = self.skill(&snapshot, name) else {
             return Ok(None);
         };
-        let root = self.config.skills_root.join(name);
+        let Some(files) = Self::files(set, name) else {
+            return Ok(None);
+        };
+        let root = set.dir.join(name);
         let mut tar = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::default()));
         for rel in files {
             let path = root.join(&rel);
@@ -161,9 +168,9 @@ impl Bundles {
 
     /// Whether skill `name` gets download instructions: it has a file besides
     /// `SKILL.md` and its name is safe in a URL, a path and a shell command.
-    fn has_bundle(&self, name: &str) -> bool {
+    fn has_bundle(&self, snapshot: &Snapshot, name: &str) -> bool {
         is_plain(name)
-            && self.skill(name).is_some_and(|skill| {
+            && self.skill(snapshot, name).is_some_and(|(_, skill)| {
                 matches!(&skill.resources, SkillResources::Files(files)
                     if files.iter().any(|f| f.uri != skill.uri))
             })
@@ -173,8 +180,13 @@ impl Bundles {
     /// `None` when the skill has no bundle. Clients check the size and digest
     /// that `skills/get` lists against these bytes, so the text must not
     /// change between reads: the signed link lives in that resource instead.
-    pub(crate) fn augment(&self, name: &str, original: &str) -> Option<String> {
-        self.has_bundle(name).then(|| {
+    pub(crate) fn augment(
+        &self,
+        snapshot: &Snapshot,
+        name: &str,
+        original: &str,
+    ) -> Option<String> {
+        self.has_bundle(snapshot, name).then(|| {
             format!(
                 "{original}\n\n---\n\n## Skill files\n\n\
                  This skill has files next to `SKILL.md`. Before you use them, read the resource \
@@ -187,8 +199,13 @@ impl Bundles {
 
     /// Text of the `bundle://<name>` resource: the download command
     /// with a fresh signed URL.
-    pub(crate) fn command_doc(&self, base: &str, name: &str) -> Option<String> {
-        if !self.has_bundle(name) {
+    pub(crate) fn command_doc(
+        &self,
+        snapshot: &Snapshot,
+        base: &str,
+        name: &str,
+    ) -> Option<String> {
+        if !self.has_bundle(snapshot, name) {
             return None;
         }
         let exp = unix_now().saturating_add(self.config.ttl_secs.get());
@@ -310,14 +327,18 @@ mod tests {
 
     fn bundles(key: &str) -> Arc<Bundles> {
         let tmp = tempfile::tempdir().unwrap();
-        let catalog = Arc::new(SkillCatalog::from_dir(tmp.path()).unwrap());
+        crate::catalog::tests::write_skill(tmp.path(), "a");
+        let limits = crate::validate::Limits {
+            multi: false,
+            max_bytes: u64::MAX,
+        };
+        let catalog = Catalog::from_dirs(&[tmp.path().into()], &limits).unwrap();
         Bundles::new(
             BundleConfig {
                 key: SigningKey::new(key.into()).unwrap(),
                 ttl_secs: NonZeroU64::new(300).unwrap(),
-                skills_root: tmp.path().into(),
             },
-            catalog,
+            Arc::new(catalog),
         )
     }
 

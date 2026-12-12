@@ -17,8 +17,9 @@ use hmac::{Hmac, KeyInit, Mac};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use skills_server::{
-    AllowedHosts, AppConfig, Auth, BearerToken, BoxFuture, BundleConfig, RefreshConfig, Refresher,
-    SigningKey, SkillSource, build_router, load_catalog,
+    AllowedHosts, AppConfig, ArchiveConfig, Auth, BearerToken, BoxFuture, BundleConfig, Catalog,
+    Fetched, RefreshConfig, Refresher, SigningKey, SkillSource, build_router, load_catalog,
+    load_catalogs,
 };
 
 const TOKEN: &str = "test-token-123";
@@ -30,15 +31,18 @@ fn fixtures() -> PathBuf {
 }
 
 async fn spawn(refresher: Option<Arc<Refresher>>) -> String {
+    spawn_with(load_catalog(&fixtures()).unwrap(), refresher).await
+}
+
+async fn spawn_with(skills: Arc<Catalog>, refresher: Option<Arc<Refresher>>) -> String {
     let app = build_router(
-        load_catalog(&fixtures()).unwrap(),
+        skills,
         AppConfig {
             auth: Auth::Static(BearerToken::new(TOKEN.into()).unwrap()),
             allowed_hosts: AllowedHosts::Any,
             bundle: BundleConfig {
                 key: SigningKey::new(KEY.into()).unwrap(),
                 ttl_secs: NonZeroU64::new(300).unwrap(),
-                skills_root: fixtures(),
             },
         },
         refresher,
@@ -261,40 +265,74 @@ struct CountingSource {
     calls: AtomicUsize,
 }
 
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
 impl SkillSource for CountingSource {
-    fn root(&self) -> &Path {
-        Path::new("unused")
+    fn id(&self) -> String {
+        "counting".into()
     }
 
-    fn fetch(&self, _etag: Option<String>) -> BoxFuture<'_, anyhow::Result<Option<String>>> {
+    fn fetch(
+        &self,
+        etag: Option<String>,
+        dest: PathBuf,
+        _max_bytes: u64,
+    ) -> BoxFuture<'_, anyhow::Result<Fetched>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        Box::pin(async { Ok(None) })
+        Box::pin(async move {
+            if etag.is_some() {
+                return Ok(Fetched::Unchanged);
+            }
+            copy_dir(&fixtures(), &dest);
+            Ok(Fetched::Updated {
+                etag: "v1".into(),
+                bytes: 0,
+            })
+        })
     }
 }
 
 #[tokio::test]
 async fn bundle_route_needs_no_token_and_does_not_refresh() {
+    let work = tempfile::tempdir().unwrap();
     let source = Arc::new(CountingSource {
         calls: AtomicUsize::new(0),
     });
-    let refresher = Refresher::new(
-        load_catalog(&fixtures()).unwrap(),
-        source.clone(),
-        None,
+    let (skills, refresher) = Refresher::start(
+        vec![source.clone()],
+        ArchiveConfig {
+            work_root: work.path().join("skills"),
+            max_bytes: u64::MAX,
+            multi: false,
+        },
         RefreshConfig {
             interval: Duration::ZERO,
             wait: Duration::from_millis(100),
             task_timeout: Duration::from_secs(1),
         },
-    );
-    let base = spawn(Some(refresher)).await;
+    )
+    .await
+    .unwrap();
+    let base = spawn_with(skills, Some(refresher)).await;
     let exp = unix_now() + 60;
     let sig = sign("scripted", exp);
     assert_eq!(
         status(&format!("{base}/bundle/scripted?exp={exp}&sig={sig}")).await,
         200
     );
-    assert_eq!(source.calls.load(Ordering::SeqCst), 0);
+    // Only the cold start fetched.
+    assert_eq!(source.calls.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
@@ -342,4 +380,67 @@ async fn skills_filter_hides_the_bundle_resource() {
     let endpoint = format!("{base}/mcp?skills=single");
     let body = call_at(&endpoint, "resources/read", "bundle://scripted").await;
     assert!(body["error"].is_object(), "{body}");
+}
+
+#[tokio::test]
+async fn a_bundle_is_built_from_the_directory_of_the_skillset_that_serves_it() {
+    let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    copy_dir(&fixtures().join("single"), &one.path().join("single"));
+    copy_dir(&fixtures().join("scripted"), &two.path().join("scripted"));
+    for (dir, name) in [(&one, "one"), (&two, "two")] {
+        std::fs::write(
+            dir.path().join("skillset.yaml"),
+            format!("manifestVersion: 1\nname: {name}\nversion: 1\n"),
+        )
+        .unwrap();
+    }
+    let catalog = load_catalogs(&[one.path().into(), two.path().into()]).unwrap();
+    let base = spawn_with(catalog, None).await;
+
+    let command = read(&base, "bundle://scripted").await;
+    let url = signed_url(&command, &base);
+    let body = reqwest::get(&url).await.unwrap().bytes().await.unwrap();
+    let paths: Vec<String> = unpack(&body).into_iter().map(|e| e.path).collect();
+    assert!(
+        paths.contains(&"skills/scripted/scripts/run.sh".to_owned()),
+        "{paths:?}"
+    );
+
+    // The skill of the other skillset comes from the other directory.
+    let exp = unix_now() + 60;
+    let sig = sign("single", exp);
+    let url = format!("{base}/bundle/single?exp={exp}&sig={sig}");
+    let body = reqwest::get(&url).await.unwrap().bytes().await.unwrap();
+    let paths: Vec<String> = unpack(&body).into_iter().map(|e| e.path).collect();
+    assert_eq!(paths, ["skills/single/SKILL.md"]);
+}
+
+#[tokio::test]
+async fn a_nested_skill_hidden_by_the_manifest_is_left_out_of_the_bundle() {
+    let dir = tempfile::tempdir().unwrap();
+    copy_dir(&fixtures().join("scripted"), &dir.path().join("scripted"));
+    let nested = dir.path().join("scripted").join("inner");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::write(
+        nested.join("SKILL.md"),
+        "---\nname: inner\ndescription: hidden\n---\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("skillset.yaml"),
+        "manifestVersion: 1\nname: one\nversion: 1\nskills: ['!inner']\n",
+    )
+    .unwrap();
+    let base = spawn_with(load_catalog(dir.path()).unwrap(), None).await;
+
+    let exp = unix_now() + 60;
+    let sig = sign("scripted", exp);
+    let url = format!("{base}/bundle/scripted?exp={exp}&sig={sig}");
+    let body = reqwest::get(&url).await.unwrap().bytes().await.unwrap();
+    let paths: Vec<String> = unpack(&body).into_iter().map(|e| e.path).collect();
+    assert!(
+        paths.contains(&"skills/scripted/scripts/run.sh".to_owned()),
+        "{paths:?}"
+    );
+    assert!(paths.iter().all(|p| !p.contains("inner")), "{paths:?}");
 }

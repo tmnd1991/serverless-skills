@@ -18,7 +18,7 @@ redeploy (see [Skills from S3](#skills-from-s3)).
 Client ──HTTPS──▶ Function URL (auth NONE, BUFFERED)
                     └─▶ LWA extension ──▶ bootstrap (axum on :8080)
                                             ├─ GET  /healthz   open
-                                            ├─ GET  /version   open (git SHA of the build)
+                                            ├─ GET  /version   open (git SHA of the build; with `Accept: application/json` also the loaded and pending archives)
                                             ├─ POST /mcp       Bearer token (static or Entra) → rmcp StreamableHttpService (JSON)
                                             ├─ GET  /bundle/{name}   open, needs a signed URL
                                             └─ /.well-known/oauth-*, /oauth/*   open, only with Entra configured
@@ -28,20 +28,23 @@ Client ──HTTPS──▶ Function URL (auth NONE, BUFFERED)
 
 | Path | What |
 |---|---|
-| `src/lib.rs` | `SkillServer` (MCP handler), `Refresher` (S3 refresh), `build_router` (routes and middleware) |
-| `src/filter.rs` | `SkillFilter`: the `?skills=` filter that narrows which skills a request sees |
+| `src/lib.rs` | `SkillServer` (MCP handler), `build_router` (routes, middleware, `/version`) |
+| `src/refresh.rs` | `Refresher`: loads the archives at cold start and keeps them current; pending archives |
+| `src/validate.rs` | The rules for serving several archives together: no shared skill, unique names, size |
+| `src/keys.rs` | `NameKey`: names compared after NFKC and lowercasing; which skill set names `@name` can select |
+| `src/filter.rs` | `?skills=` (`@skillset` and patterns) and `Visible`: which skills and files a request sees |
 | `src/skillset.rs` | Parses the optional `skillset.yaml` that names, versions and narrows the skill set |
 | `schemas/skillset.v1.schema.json` | JSON Schema of `skillset.yaml`, the source of truth for its format |
 | `build.rs` | Generates the Rust types of `skillset.yaml` from its JSON Schema with typify |
-| `src/catalog.rs` | `Catalog`: the skills of the root and the skill set, loaded and reloaded together |
+| `src/catalog.rs` | `Skillset` (one loaded archive), `Snapshot` (all of them) and `Catalog`, which swaps snapshots whole |
 | `src/auth.rs` | `BearerToken` (redacted in logs), `Auth` (static, Entra or both) and the `require_auth` middleware on `/mcp` |
 | `src/entra.rs` | `EntraConfig` and Entra ID access-token validation against keys fetched lazily from the JWKS URL |
 | `src/oauth.rs` | OAuth discovery metadata and the stateless authorize/token pass-through to Entra |
 | `src/bundle.rs` | Signed `/bundle/{name}` URLs, the skill `tar.gz`, and the text that points the agent to them |
 | `src/http.rs` | `base_url`: the public URL of the server, from the request headers |
-| `src/source.rs` | `S3Source`: streams `skills.tar.gz` and unpacks it safely under `/tmp` |
+| `src/source.rs` | `SkillSource` and `S3Source`: streams a skills tarball and unpacks it safely into a given directory |
 | `src/main.rs` | Reads env vars, loads the catalog once, serves on `0.0.0.0:$PORT` |
-| `tests/http.rs` | Integration test: random port, checks auth (static and Entra against a fake Entra server), `skills/list` and `resources/read` |
+| `tests/http.rs` | Integration test: random port, checks auth (static and Entra against a fake Entra server), `skills/list`, `resources/read`, several skill sets, `@skillset` and `/version` |
 | `tests/bundle.rs` | Integration test of the signed bundle download and the `SKILL.md` block |
 | `tests/usage_log.rs` | Integration test of the `skill used` log line, in its own binary so no other test hits the callsite |
 | `tests/fixtures/skills/` | Test-only skills, with and without extra files |
@@ -64,11 +67,13 @@ Client ──HTTPS──▶ Function URL (auth NONE, BUFFERED)
 | `BUNDLE_SIGNING_KEY` | required | HMAC key for the skill download URLs (see [Skills with files](#skills-with-files)). At least 32 bytes. Unset, empty or too short: the server refuses to start and names the variable. |
 | `BUNDLE_URL_TTL_SECS` | `300` | Seconds a signed download URL stays valid. Must be above 0. |
 | `SKILLS_DIR` | `./skills` | Bundled mode: skills root. It is `/var/task/skills` on Lambda. |
+| `SKILLS_DIRS` | unset | Bundled mode with several skill sets: comma-separated skills roots, each with a `skillset.yaml` that names it. Not together with `SKILLS_DIR`. See [Several skill sets](#several-skill-sets). |
 | `SKILLS_S3_URI` | unset | `s3://bucket/key` of a skills `.tar.gz`. When set, it replaces `SKILLS_DIR` (S3 mode). |
+| `SKILLS_S3_URIS` | unset | S3 mode with several skill sets: comma-separated `s3://bucket/key` list (at most 16, no duplicates), one `.tar.gz` per skill set. Not together with `SKILLS_S3_URI`. See [Several skill sets](#several-skill-sets). |
 | `SKILLS_REFRESH_SECS` | `60` | S3 mode: minimum seconds between update checks. `0` means cold start only. |
 | `SKILLS_REFRESH_WAIT_MS` | `300` | S3 mode: how long a request waits for a running update before it is served with the current skills. |
 | `SKILLS_FETCH_TIMEOUT_SECS` | `5` | S3 mode: S3 connect/read timeout. A whole refresh is capped at twice this. |
-| `SKILLS_MAX_MB` | 30% of memory | S3 mode: most MB of files a skills tarball may unpack to. Unset, it is 30% of `AWS_LAMBDA_FUNCTION_MEMORY_SIZE` (76 at 256 MB), or no limit outside Lambda. Must be above 0. See [Skill set size](#skill-set-size). |
+| `SKILLS_MAX_MB` | 30% of memory | S3 mode: most MB of files all skills tarballs together may unpack to. Unset, it is 30% of `AWS_LAMBDA_FUNCTION_MEMORY_SIZE` (76 at 256 MB), or no limit outside Lambda. Must be above 0. See [Skill set size](#skill-set-size). |
 | `PORT` | `8080` | Listen port. |
 | `MCP_ALLOWED_HOSTS` | loopback | `Host` header allowlist used by rmcp against DNS rebinding. Unset means `localhost`/`127.0.0.1`/`::1`, `*` means any host, or give a comma-separated list. |
 | `RUST_LOG` | `info,rmcp=warn` | Log filter. Logs are JSON on stdout. |
@@ -224,12 +229,14 @@ How updates reach the function:
   with the old skills, the task keeps running, and the next requests wait on that same task
   instead of starting another.
 - **Failures:** S3 errors, timeouts and bad archives are logged, and the old skills keep
-  serving. The next check is one interval later.
+  serving. The next check is one interval later. With several tarballs, see
+  [Several skill sets](#several-skill-sets).
 - **Unpacking:** only regular files and directories are extracted. Symlinks, hardlinks and paths
   that escape the root are skipped.
 - **Size limit:** a tarball whose files add up to more than `SKILLS_MAX_MB` is refused. On a warm
   instance the old skills keep serving and the refusal is logged as `skills refresh failed`. At
-  cold start the function does not start. See [Skill set size](#skill-set-size).
+  cold start with one tarball the function does not start. With several, the tarball is left
+  pending, like one that cannot be fetched. See [Skill set size](#skill-set-size).
 - **Rollback:** restore a previous version of the object in S3. The bucket keeps versions.
 
 #### Skill set size
@@ -331,6 +338,20 @@ don't match are left out of `skills/list` and `resources/list`, and reading them
 they didn't exist. An invalid pattern returns `-32602`. This is a convenience, not access
 control: anyone with the token can drop the parameter.
 
+With [several skill sets](#several-skill-sets), a token `@<skillset>` selects a skill set by its
+exact name (case-insensitive, no patterns). The other tokens then apply inside the selected
+skill sets:
+
+| `?skills=` | Skills seen |
+|---|---|
+| `@backend` | every skill of `backend` |
+| `@backend,@ops` | every skill of both |
+| `@backend,git-*,!git-old` | `git-*` of `backend`, without `git-old` |
+| `git-*` | `git-*` of all skill sets, as before |
+
+An unknown or not yet loaded skill set, a pattern after `@` and `!@name` return `-32602`; the
+message lists the loaded skill sets and how many archives are pending.
+
 ### Skill set manifest
 
 The skills root (the `skills/` folder, or the root of the S3 tarball) is one skill set. An
@@ -356,7 +377,10 @@ skills:                 # optional; omit it to serve every skill in the root
   outside the skill set are served as if they did not exist. A client's `?skills=` narrows the
   skill set further.
 - Without `skillset.yaml`, every skill in the root is served.
-- The server checks `name` and `version` but does not serve or log them yet.
+- `name` identifies the skill set when [several are served](#several-skill-sets); `version` is
+  reported by `/version` and the logs.
+- A skill set without any skill, such as an empty root or a `skills` list that matches nothing,
+  is refused like an invalid manifest.
 - Versions compare as text: `1.10.0` sorts before `1.9.0`. Use sortable versions, for example
   zero-padded numbers or dates.
 - An invalid manifest is refused: unknown fields, a `manifestVersion` other than `1`, a blank
@@ -365,6 +389,66 @@ skills:                 # optional; omit it to serve every skill in the root
   start. On a refresh the old skills and skill set keep serving, and the error is logged as
   `skills refresh failed`.
 - Like `?skills=`, the skill set is not access control.
+
+### Several skill sets
+
+To serve several skill sets from one server, give each its own archive: set `SKILLS_S3_URIS`
+(Terraform: `skills_keys`), or `SKILLS_DIRS` in bundled mode. Each archive is one skill set. Each
+needs a `skillset.yaml`, because the manifest `name` is what tells the sets apart. The single
+`SKILLS_S3_URI` and `SKILLS_DIR` work as before, with or without a manifest.
+
+```bash
+terraform -chdir=terraform apply -var skills_source=s3 -var 'skills_keys=["backend.tar.gz","ops.tar.gz"]'
+terraform -chdir=terraform output -json skills_s3_uris   # one upload target per skill set
+tar -czf - -C backend-skills . | aws s3 cp - s3://<bucket>/backend.tar.gz
+```
+
+With `SKILLS_REFRESH_SECS=0` no archive is retried, so the function refuses to start if any
+archive is pending.
+
+The rules, checked at cold start and on every refresh:
+
+- **No skill in two archives.** After each manifest has filtered its archive, a skill name may
+  be served by one archive only. A skill may stay in a tarball if its manifest filters it out
+  (`"!git-commit"`). Names are compared after Unicode NFKC and lowercasing, so `Git-Commit` and
+  `git-commit` collide: bundles unpack to `.tmp-skills/skills/<name>`, which may be
+  case-insensitive. A skill directory inside the directory of another archive's skill is refused
+  too. Two skills with the same name inside one archive are refused in every mode.
+- **Skill set names are unique** (also by case), and in this mode may not contain whitespace or
+  any of `, ! @ * ? [ ] { } \`, so clients can select them exactly.
+- **A skill set must have at least one skill** after its manifest has filtered it.
+- **`SKILLS_MAX_MB` is a total** over all tarballs. Raise `memory_size` when you add archives.
+- The error lists every problem, sorted, up to 20, and names the archives. For a skill served
+  twice it also gives the `skillset.yaml` line that fixes it, for example
+  `skill "git-commit" is in more than one skillset: skillset "backend" (s3://acme/backend.tar.gz), skillset "ops" (s3://acme/ops.tar.gz). Filter it out of all but one with "!git-commit" in skillset.yaml`.
+
+What happens when:
+
+- **Cold start:** all archives are fetched and loaded in parallel. An archive that cannot be
+  fetched or unpacked (key missing, S3 error, timeout, corrupt tarball, over its share of the
+  size limit) is left **pending**. The function starts with the others and retries the pending
+  one at each refresh. If no archive can be fetched, the function does not start, as with one
+  archive. An archive that unpacks but is invalid (bad or missing manifest, no skills, a
+  duplicate inside it), archives that overlap, or archives over the size limit together stop
+  the start.
+- **Refresh:** each archive is checked with its own `ETag`. New versions of served archives
+  apply together, and only if the result is valid. If not, nothing changes and the old skills
+  keep serving. A pending archive that appears is added if it fits with what is served. If
+  it overlaps, it stays pending and is retried each interval: served skills are never evicted.
+  A rejected version is not remembered, so it is fetched again.
+- **Moving a skill** from one archive to another works in either publish order. If the
+  receiving archive is published first, it waits as pending (or keeps its old version) until the
+  other one has dropped the skill.
+- **Atomic swap:** a refresh builds the whole next state, then swaps it in once. A request
+  sees one state from start to end. Each version is unpacked to its own directory under
+  `/tmp/skills`, removed when the last request that uses it is done.
+- **`/version`:** `curl -H 'Accept: application/json' "$URL/version"` returns the build SHA and
+  one entry per archive: `loaded` with skill set name, version, ETag and skill count, or
+  `pending`. It never shows the archive's location or an error text. Those are in the logs
+  (`skill archive not loaded yet`, `skills refresh failed`).
+
+Clients select skill sets with `?skills=@<skillset>`, see [Filtering skills per
+client](#filtering-skills-per-client).
 
 ### Use it from a project (`.mcp.json`)
 

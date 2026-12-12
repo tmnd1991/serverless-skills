@@ -2682,6 +2682,7 @@ dependencies = [
  "hmac",
  "json-serde",
  "jsonwebtoken",
+ "percent-encoding",
  "prettyplease",
  "regress",
  "reqwest",
@@ -2699,6 +2700,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "typify",
+ "unicode-normalization",
  "yaml_serde",
 ]
 
