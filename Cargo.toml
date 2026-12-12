@@ -25,6 +25,7 @@ aws-sdk-s3 = { version = "1.162.0", default-features = false, features = ["defau
 flate2 = "1.1.11"
 tar = { version = "0.4.46", default-features = false }
 globset = "0.4.22"
+yaml_serde = "0.10.7"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }

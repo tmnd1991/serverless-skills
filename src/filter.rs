@@ -11,6 +11,8 @@ use axum::{extract::Query, http::request::Parts};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use rmcp::{ErrorData, model::Skill};
 
+use crate::skillset::Members;
+
 const PARAM: &str = "skills";
 
 /// Include and exclude globs over skill names.
@@ -23,9 +25,21 @@ pub(crate) struct SkillFilter {
 impl SkillFilter {
     /// Parse a pattern list such as `git-*,aws-*,!aws-legacy`.
     pub(crate) fn parse(spec: &str) -> Result<Self, globset::Error> {
+        Self::from_patterns(spec.split(','))
+    }
+
+    /// Build from patterns that are already split, such as a YAML list, so a
+    /// comma inside one pattern (`{a,b}`) stays part of it.
+    pub(crate) fn from_patterns<'a>(
+        patterns: impl IntoIterator<Item = &'a str>,
+    ) -> Result<Self, globset::Error> {
         let (mut include, mut exclude) = (GlobSetBuilder::new(), GlobSetBuilder::new());
         let mut any_include = false;
-        for pat in spec.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        for pat in patterns
+            .into_iter()
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+        {
             match pat.strip_prefix('!') {
                 Some(pat) => exclude.add(Glob::new(pat.trim())?),
                 None => {
@@ -73,11 +87,14 @@ struct Root {
 }
 
 impl Visible {
-    pub(crate) fn new(all: Vec<Skill>, filter: Option<&SkillFilter>) -> Self {
+    /// A skill is visible when it is in the skill set and passes the
+    /// request's filter.
+    pub(crate) fn new(all: Vec<Skill>, members: &Members, filter: Option<&SkillFilter>) -> Self {
         let mut roots = Vec::with_capacity(all.len());
         let mut skills = Vec::with_capacity(all.len());
         for skill in all {
-            let visible = filter.is_none_or(|f| f.allows(&skill.frontmatter.name));
+            let name = &skill.frontmatter.name;
+            let visible = members.allows(name) && filter.is_none_or(|f| f.allows(name));
             let root = skill.uri.strip_suffix("/SKILL.md").unwrap_or(&skill.uri);
             roots.push(Root {
                 uri: root.to_owned(),

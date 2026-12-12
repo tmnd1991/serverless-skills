@@ -30,6 +30,8 @@ Client ──HTTPS──▶ Function URL (auth NONE, BUFFERED)
 |---|---|
 | `src/lib.rs` | `SkillServer` (MCP handler), `Refresher` (S3 refresh), `build_router` (routes and middleware) |
 | `src/filter.rs` | `SkillFilter`: the `?skills=` filter that narrows which skills a request sees |
+| `src/skillset.rs` | Parses the optional `skillset.yaml` that names, versions and narrows the skill set |
+| `src/catalog.rs` | `Catalog`: the skills of the root and the skill set, loaded and reloaded together |
 | `src/auth.rs` | `BearerToken` (redacted in logs), `Auth` (static, Entra or both) and the `require_auth` middleware on `/mcp` |
 | `src/entra.rs` | `EntraConfig` and Entra ID access-token validation against keys fetched lazily from the JWKS URL |
 | `src/oauth.rs` | OAuth discovery metadata and the stateless authorize/token pass-through to Entra |
@@ -237,6 +239,35 @@ against skill names, with `!` to exclude, e.g. `$URL?skills=git-*,aws-*,!aws-leg
 don't match are left out of `skills/list` and `resources/list`, and reading them answers as if
 they didn't exist. An invalid pattern returns `-32602`. This is a convenience, not access
 control: anyone with the token can drop the parameter.
+
+### Skill set manifest
+
+The skills root (the `skills/` folder, or the root of the S3 tarball) is one skill set. An
+optional `skillset.yaml` next to the skill folders names it, versions it and can narrow which
+of its skills are served:
+
+```yaml
+manifestVersion: 1      # format of this file; the server reads only 1
+name: backend           # required, non-empty
+version: 2026.12.12     # required, non-empty free text
+skills:                 # optional; omit it to serve every skill in the root
+  - git-*
+  - aws-*
+  - "!aws-legacy"
+```
+
+- `skills` uses the same globs as `?skills=`, one per list item, with `!` to exclude. Skills
+  outside the skill set are served as if they did not exist. A client's `?skills=` narrows the
+  skill set further.
+- Without `skillset.yaml`, every skill in the root is served.
+- The server checks `name` and `version` but does not serve or log them yet.
+- Versions compare as text: `1.10.0` sorts before `1.9.0`. Use sortable versions, for example
+  zero-padded numbers or dates.
+- An invalid manifest is refused: unknown fields, a `manifestVersion` other than `1`, a blank
+  `name` or `version`, `skills: []`, or an invalid glob. At cold start the function does not
+  start. On a refresh the old skills and skill set keep serving, and the error is logged as
+  `skills refresh failed`.
+- Like `?skills=`, the skill set is not access control.
 
 ### Use it from a project (`.mcp.json`)
 
