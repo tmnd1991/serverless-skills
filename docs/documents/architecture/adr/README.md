@@ -6,3 +6,4 @@
 | [0002](0002-skill-files-via-signed-bundle-url.md) | Materialize skill files locally through a signed bundle URL | accepted | 2026-12-07 |
 | [0003](0003-skill-set-manifest.md) | Describe the skill set with an optional `skillset.yaml` manifest | accepted | 2026-12-12 |
 | [0004](0004-keep-oauth-pass-through-for-entra-refresh.md) | Keep the OAuth pass-through and advertise `offline_access` in both metadata documents | accepted | 2026-12-11 |
+| [0005](0005-several-skill-archives.md) | Serve several skill archives, each one skill set, with no skill in common | accepted | 2026-12-12 |

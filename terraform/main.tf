@@ -4,8 +4,12 @@ locals {
   lwa_layer_arn = "arn:aws:lambda:${var.region}:753240598075:layer:LambdaAdapterLayerArm64:${var.lwa_layer_version}"
   skills_s3     = var.skills_source == "s3"
   skills_bucket = coalesce(var.skills_bucket, "${var.function_name}-skills-${data.aws_caller_identity.current.account_id}")
-  skills_s3_env = merge({
-    SKILLS_S3_URI          = "s3://${local.skills_bucket}/${var.skills_key}"
+  # One tarball per skill set. Without skills_keys, the single skills_key.
+  skills_multi   = length(var.skills_keys) > 0
+  skills_keys    = local.skills_multi ? var.skills_keys : [var.skills_key]
+  skills_uris    = [for key in local.skills_keys : "s3://${local.skills_bucket}/${key}"]
+  skills_uri_env = local.skills_multi ? { SKILLS_S3_URIS = join(",", local.skills_uris) } : { SKILLS_S3_URI = local.skills_uris[0] }
+  skills_s3_env = merge(local.skills_uri_env, {
     SKILLS_REFRESH_SECS    = tostring(var.skills_refresh_secs)
     SKILLS_REFRESH_WAIT_MS = tostring(var.skills_refresh_wait_ms)
   }, var.skills_max_mb == null ? {} : { SKILLS_MAX_MB = tostring(var.skills_max_mb) })
@@ -101,7 +105,7 @@ data "aws_iam_policy_document" "skills_read" {
   count = local.skills_s3 ? 1 : 0
   statement {
     actions   = ["s3:GetObject"]
-    resources = ["${aws_s3_bucket.skills[0].arn}/${var.skills_key}"]
+    resources = [for key in local.skills_keys : "${aws_s3_bucket.skills[0].arn}/${key}"]
   }
 }
 
