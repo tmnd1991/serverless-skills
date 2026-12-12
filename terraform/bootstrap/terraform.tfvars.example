@@ -6,3 +6,6 @@ state_bucket = "my-terraform-state-bucket"
 
 # Optional: only if the main module sets skills_bucket.
 # skills_bucket = "my-skills-bucket"
+
+# Optional: gitlab.com project whose main branch publishes the skills tarball.
+# gitlab_project = "my-group/my-skills"

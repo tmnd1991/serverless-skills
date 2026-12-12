@@ -28,3 +28,12 @@ variable "skills_bucket" {
   type        = string
   default     = null
 }
+
+variable "gitlab_project" {
+  description = <<-EOT
+    Full path (group/project) of the gitlab.com project whose main branch may
+    publish the skills tarball. Null: no GitLab resources.
+  EOT
+  type        = string
+  default     = null
+}
