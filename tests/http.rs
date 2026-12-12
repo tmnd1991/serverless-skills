@@ -22,8 +22,9 @@ use axum::{
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode, get_current_timestamp as now};
 use serde_json::{Value, json};
 use skills_server::{
-    AllowedHosts, AppConfig, Auth, BearerToken, BoxFuture, BundleConfig, EntraConfig,
-    RefreshConfig, Refresher, SigningKey, SkillSource, build_router, load_catalog,
+    AllowedHosts, AppConfig, ArchiveConfig, Auth, BearerToken, BoxFuture, BundleConfig, Catalog,
+    EntraConfig, Fetched, RefreshConfig, Refresher, SigningKey, SkillSource, build_router,
+    load_catalog, load_catalogs,
 };
 
 const TOKEN: &str = "test-token-123";
@@ -34,15 +35,14 @@ async fn spawn_server() -> String {
 }
 
 async fn spawn_server_at(dir: &Path) -> String {
-    spawn_with(dir, static_auth(), None).await
+    spawn_with(load_catalog(dir).unwrap(), static_auth(), None).await
 }
 
 fn static_auth() -> Auth {
     Auth::Static(BearerToken::new(TOKEN.into()).unwrap())
 }
 
-async fn spawn_with(dir: &Path, auth: Auth, refresher: Option<Arc<Refresher>>) -> String {
-    let skills = load_catalog(dir).unwrap();
+async fn spawn_with(skills: Arc<Catalog>, auth: Auth, refresher: Option<Arc<Refresher>>) -> String {
     let app = build_router(
         skills,
         AppConfig {
@@ -51,7 +51,6 @@ async fn spawn_with(dir: &Path, auth: Auth, refresher: Option<Arc<Refresher>>) -
             bundle: BundleConfig {
                 key: SigningKey::new("k".repeat(32)).unwrap(),
                 ttl_secs: NonZeroU64::new(300).unwrap(),
-                skills_root: dir.to_path_buf(),
             },
         },
         refresher,
@@ -341,6 +340,183 @@ async fn skillset_manifest_hides_other_skills_and_query_narrows_it() {
     }
 }
 
+fn write_set(dir: &Path, name: &str, skills: &[&str]) {
+    for skill in skills {
+        std::fs::create_dir_all(dir.join(skill)).unwrap();
+        std::fs::write(
+            dir.join(skill).join("SKILL.md"),
+            format!("---\nname: {skill}\ndescription: test\n---\n"),
+        )
+        .unwrap();
+    }
+    std::fs::write(
+        dir.join("skillset.yaml"),
+        format!("manifestVersion: 1\nname: {name}\nversion: 1\n"),
+    )
+    .unwrap();
+}
+
+fn skill_names(body: &Value) -> Vec<String> {
+    body["result"]["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["frontmatter"]["name"].as_str().unwrap().into())
+        .collect()
+}
+
+#[tokio::test]
+async fn several_skillsets_are_served_together_and_selected_by_name() {
+    let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    write_set(one.path(), "one", &["git", "aws"]);
+    write_set(two.path(), "two", &["hello"]);
+    let catalog = load_catalogs(&[one.path().into(), two.path().into()]).unwrap();
+    let base = spawn_with(catalog, static_auth(), None).await;
+
+    let list = |query: &'static str| {
+        let base = base.clone();
+        async move { call(&base, query, "skills/list", json!({})).await }
+    };
+    assert_eq!(skill_names(&list("").await), ["aws", "git", "hello"]);
+    assert_eq!(skill_names(&list("?skills=@one").await), ["aws", "git"]);
+    assert_eq!(skill_names(&list("?skills=@TWO").await), ["hello"]);
+    assert_eq!(
+        skill_names(&list("?skills=@one,@two,!aws").await),
+        ["git", "hello"]
+    );
+    assert_eq!(skill_names(&list("?skills=@one,g*").await), ["git"]);
+
+    let unknown = list("?skills=@nope").await;
+    let message = unknown["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("unknown skillset \"nope\"") && message.contains("one, two"),
+        "{message}"
+    );
+    let pattern = list("?skills=@o*").await;
+    assert!(
+        pattern["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("not a pattern"),
+        "{pattern}"
+    );
+
+    // Every method honours the selection.
+    for (method, uri) in [
+        ("resources/read", "skill://hello/SKILL.md"),
+        ("skills/get", "skill://hello/SKILL.md"),
+        ("resources/directory/read", "skill://hello"),
+    ] {
+        let served = call(&base, "?skills=@two", method, json!({"uri": uri})).await;
+        assert!(served["error"].is_null(), "{method}: {served}");
+        let hidden = call(&base, "?skills=@one", method, json!({"uri": uri})).await;
+        assert!(hidden["error"].is_object(), "{method} leaked: {hidden}");
+    }
+    let listed = call(&base, "?skills=@two", "resources/list", json!({})).await;
+    assert_eq!(listed["result"]["resources"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn overlapping_skillsets_fail_the_load() {
+    let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    write_set(one.path(), "one", &["git"]);
+    write_set(two.path(), "two", &["git"]);
+    let err = load_catalogs(&[one.path().into(), two.path().into()])
+        .err()
+        .unwrap();
+    assert!(
+        format!("{err:#}").contains("skill \"git\" is in more than one skillset"),
+        "{err:#}"
+    );
+}
+
+/// Serves one archive, or fails to.
+struct DirSource {
+    dir: PathBuf,
+    fail: bool,
+}
+
+impl SkillSource for DirSource {
+    fn id(&self) -> String {
+        format!("dir:{}", self.dir.display())
+    }
+
+    fn fetch(
+        &self,
+        _etag: Option<String>,
+        dest: PathBuf,
+        _max_bytes: u64,
+    ) -> BoxFuture<'_, anyhow::Result<Fetched>> {
+        Box::pin(async move {
+            anyhow::ensure!(!self.fail, "not published yet");
+            copy_dir(&self.dir, &dest);
+            Ok(Fetched::Updated {
+                etag: "e1".into(),
+                bytes: 1,
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn version_lists_loaded_and_pending_archives_as_json() {
+    let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    write_set(one.path(), "one", &["git"]);
+    write_set(two.path(), "two", &["hello"]);
+    let work = tempfile::tempdir().unwrap();
+    let sources: Vec<Arc<dyn SkillSource>> = vec![
+        Arc::new(DirSource {
+            dir: one.path().into(),
+            fail: false,
+        }),
+        Arc::new(DirSource {
+            dir: two.path().into(),
+            fail: true,
+        }),
+    ];
+    let (skills, refresher) = Refresher::start(
+        sources,
+        ArchiveConfig {
+            work_root: work.path().join("skills"),
+            max_bytes: u64::MAX,
+            multi: true,
+        },
+        RefreshConfig {
+            interval: Duration::from_secs(3600),
+            wait: Duration::from_millis(100),
+            task_timeout: Duration::from_secs(1),
+        },
+    )
+    .await
+    .unwrap();
+    let base = spawn_with(skills, static_auth(), Some(refresher)).await;
+
+    let plain = reqwest::get(format!("{base}/version")).await.unwrap();
+    assert_eq!(plain.text().await.unwrap(), skills_server::GIT_SHA);
+
+    let json: Value = reqwest::Client::new()
+        .get(format!("{base}/version"))
+        .header("accept", "application/json")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(json["gitSha"], skills_server::GIT_SHA);
+    assert_eq!(
+        json["archives"],
+        json!([
+            {"slot": 0, "state": "loaded", "skillset": "one", "version": "1", "etag": "e1", "skills": 1},
+            {"slot": 1, "state": "pending"},
+        ])
+    );
+
+    let missing = call(&base, "?skills=@two", "skills/list", json!({})).await;
+    let message = missing["error"]["message"].as_str().unwrap();
+    assert!(message.contains("1 archive(s) not loaded yet"), "{message}");
+}
+
 // --- Entra ID -----------------------------------------------------------------
 
 const KEY1_PEM: &[u8] = include_bytes!("fixtures/entra/key1.pem");
@@ -444,7 +620,7 @@ async fn spawn_both() -> (FakeEntra, String) {
 }
 
 async fn spawn_entra(auth: Auth) -> String {
-    spawn_with(&skills_dir(), auth, None).await
+    spawn_with(load_catalog(&skills_dir()).unwrap(), auth, None).await
 }
 
 fn claims() -> Value {
@@ -640,41 +816,76 @@ async fn jwks_outage_is_unavailable_but_static_token_works() {
     assert_eq!(list_status(&base, TOKEN).await, 200);
 }
 
-/// Counts refresh attempts; never changes the skills.
+/// Copies `dir` on the first fetch, then reports no change. Counts fetches.
 struct CountingSource {
-    root: PathBuf,
+    dir: PathBuf,
     calls: AtomicUsize,
 }
 
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
 impl SkillSource for CountingSource {
-    fn root(&self) -> &Path {
-        &self.root
+    fn id(&self) -> String {
+        "counting".into()
     }
 
-    fn fetch(&self, _etag: Option<String>) -> BoxFuture<'_, anyhow::Result<Option<String>>> {
+    fn fetch(
+        &self,
+        etag: Option<String>,
+        dest: PathBuf,
+        _max_bytes: u64,
+    ) -> BoxFuture<'_, anyhow::Result<Fetched>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        Box::pin(async { Ok(None) })
+        Box::pin(async move {
+            if etag.is_some() {
+                return Ok(Fetched::Unchanged);
+            }
+            copy_dir(&self.dir, &dest);
+            Ok(Fetched::Updated {
+                etag: "v1".into(),
+                bytes: 0,
+            })
+        })
     }
 }
 
 #[tokio::test]
 async fn unauthenticated_requests_never_refresh_skills() {
     let entra = fake_entra().await;
+    let work = tempfile::tempdir().unwrap();
     let source = Arc::new(CountingSource {
-        root: skills_dir(),
+        dir: skills_dir(),
         calls: AtomicUsize::new(0),
     });
-    let refresher = Refresher::new(
-        load_catalog(&skills_dir()).unwrap(),
-        source.clone(),
-        None,
+    let (skills, refresher) = Refresher::start(
+        vec![source.clone()],
+        ArchiveConfig {
+            work_root: work.path().join("skills"),
+            max_bytes: u64::MAX,
+            multi: false,
+        },
         RefreshConfig {
             interval: Duration::ZERO,
             wait: Duration::from_millis(100),
             task_timeout: Duration::from_secs(1),
         },
-    );
-    let base = spawn_with(&skills_dir(), both_auth(&entra.base), Some(refresher)).await;
+    )
+    .await
+    .unwrap();
+    // The cold start fetched once.
+    assert_eq!(source.calls.load(Ordering::SeqCst), 1);
+    let base = spawn_with(skills, both_auth(&entra.base), Some(refresher)).await;
 
     let client = reqwest::Client::new();
     let missing = mcp_request(&client, &base, "skills/list", None, json!({}))
@@ -684,10 +895,10 @@ async fn unauthenticated_requests_never_refresh_skills() {
     assert_eq!(missing.status(), 401);
     assert_eq!(list_status(&base, "not-a-jwt").await, 401);
     assert_eq!(list_status(&base, &sign(&no_roles())).await, 403);
-    assert_eq!(source.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(source.calls.load(Ordering::SeqCst), 1);
 
     assert_eq!(list_status(&base, &sign(&claims())).await, 200);
-    assert_eq!(source.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(source.calls.load(Ordering::SeqCst), 2);
 }
 
 #[tokio::test]
