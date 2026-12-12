@@ -243,6 +243,11 @@ impl Catalog {
         self.snapshot().skill_count()
     }
 
+    /// Number of archives that are configured but not served.
+    pub fn pending_count(&self) -> usize {
+        self.snapshot().pending.len()
+    }
+
     /// Load the skills under one directory, as a single skill set.
     pub(crate) fn from_dirs(dirs: &[PathBuf], limits: &Limits) -> anyhow::Result<Self> {
         let mut sets = Vec::with_capacity(dirs.len());

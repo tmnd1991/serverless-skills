@@ -163,7 +163,21 @@ fn nesting(sets: &[Arc<Skillset>], problems: &mut Vec<String>) {
                 .push((set, root.uri.as_str()));
         }
     }
-    for (key, inner) in &roots {
+    for (key, same) in &roots {
+        // The loader ties a skill's name to its directory, so this cannot happen
+        // today. Two archives on one URI would be routed to one of them.
+        for (a, (first, uri)) in same.iter().enumerate() {
+            for (second, _) in &same[a + 1..] {
+                if first.slot != second.slot {
+                    problems.push(format!(
+                        "skill root {uri} is in both {} and {}",
+                        first.label(),
+                        second.label()
+                    ));
+                }
+            }
+        }
+        let inner = same;
         for outer_key in key.ancestors() {
             let Some(outer) = roots.get(&outer_key) else {
                 continue;
