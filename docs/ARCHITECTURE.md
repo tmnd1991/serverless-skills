@@ -154,7 +154,7 @@ Lambda runs.
 | `src/bundle.rs` | `SigningKey` and `BundleConfig`, URL signing and checking, the open `/bundle/{name}` route and its `tar.gz`, the block appended to `SKILL.md` and the text of `bundle://<name>`. | Reads file bytes and permission bits from `skills_root`; the catalog decides which files exist. |
 | `src/http.rs` | `base_url`: builds `<base>` from `X-Forwarded-Proto` (default `http`) and `Host`. | Shared by `lib.rs` and `oauth.rs`. |
 | `src/catalog.rs` | `Catalog`: the rmcp `SkillCatalog` of the skills root plus the skill set members from `skillset.yaml`. Loads and reloads both; the manifest is read first, so an invalid one keeps the old skills. | Reads the skills root only. Knows nothing about HTTP or auth. |
-| `src/skillset.rs` | Parses the optional `skillset.yaml` ([ADR 0003](documents/architecture/adr/0003-skill-set-manifest.md)) into `Members`: every skill, or the skills its `skills` globs allow. Validates `manifestVersion`, `name` and `version`, then drops `name` and `version`. | No manifest means every skill. Narrows visibility only; it is not access control. |
+| `src/skillset.rs` | Parses the optional `skillset.yaml` ([ADR 0003](documents/architecture/adr/0003-skill-set-manifest.md)) into `Members`: every skill, or the skills its `skills` globs allow. Deserializes into types that `build.rs` generates from `schemas/skillset.v1.schema.json`, which validate `manifestVersion`, `name` and `version`. Checks in Rust only what the generated types do not: a non-empty `skills` list and the glob syntax. Drops `name` and `version`. | No manifest means every skill. Narrows visibility only; it is not access control. |
 | `src/filter.rs` | `SkillFilter` parses `?skills=` globs (`!` excludes). `Visible` decides which skills and URIs a request may see: skill set members that pass the filter. Invalid pattern → `-32602`. | Pure logic, no I/O. Narrows visibility only; it is not access control. |
 | `src/source.rs` | `SkillSource` trait and `S3Source`. Unpacks the S3 response stream safely into a staging dir under `/tmp` (no tarball on disk), then swaps it in for the root. Refuses a tarball whose regular files exceed `SKILLS_MAX_MB`. | Extension point for new skill sources: implement `SkillSource` (`root`, `fetch(etag)`). Knows nothing about MCP. |
 | `tests/http.rs` | Starts the real router on a random port. Checks open routes, static and Entra auth against a fake Entra server (JWKS and token endpoint), the OAuth routes, `skills/list`, `resources/read`, the filter and the skill set manifest. Signs tokens with the test-only keys in `tests/fixtures/entra/`. | Uses the public library API only. |
@@ -237,11 +237,16 @@ flowchart TB
 - **HTTP client:** `reqwest` 0.12 with rustls (JWKS fetch, token forwarding; also used by tests).
 - **JSON:** `serde`, `serde_json` (token claims, OAuth metadata).
 - **Filter:** `globset`.
+- **Skill set manifest:** JSON Schema `schemas/skillset.v1.schema.json`; `build.rs` generates the
+  types with `typify` 0.11. `yaml_serde` parses, `serde_path_to_error` names the failing field.
+  The generated code needs `regress` and `json-serde` at runtime.
 - **S3:** `aws-config`, `aws-sdk-s3`; `flate2` + `tar` to unpack.
 - **Logging:** `tracing`, `tracing-subscriber` (JSON).
 - **Tests:** `cargo test`, `reqwest`, `tempfile`; a fake Entra server in `tests/http.rs`.
 - **Build:** Nix (`shell.nix`, pinned nixpkgs; `.envrc` for direnv), cargo-lambda, Zig.
 - **Dependency gates:** cargo-deny (`deny.toml`), cargo-machete, both from `shell.nix`.
+  `deny.toml` allows MPL-2.0 only for `version-ranges`, a build-time dependency of typify.
+  cargo-machete ignores `regress` and `json-serde`, which only the generated code uses.
 - **Infrastructure:** Terraform ≥ 1.10, providers `aws ~> 6.0`, `archive ~> 2.4`,
   `random ~> 3.6`.
 - **Runtime:** AWS Lambda `provided.al2023` arm64, AWS Lambda Web Adapter layer.
