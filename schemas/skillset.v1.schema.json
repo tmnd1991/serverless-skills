@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/tmnd1991/serverless-skills/main/schemas/skillset.v1.schema.json",
+  "title": "SkillsetManifest",
+  "description": "skillset.yaml at the root of a skills folder or tarball: names and versions the skill set, and may narrow which of its skills are served.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["manifestVersion", "name", "version"],
+  "properties": {
+    "manifestVersion": {
+      "description": "Version of this manifest format.",
+      "type": "integer",
+      "const": 1
+    },
+    "name": {
+      "description": "Name of the skill set.",
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "version": {
+      "description": "Version of the skill set. Free text, compared as text: choose values that sort, such as zero-padded numbers or dates.",
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "skills": {
+      "$ref": "#/$defs/SkillPatterns"
+    }
+  },
+  "$defs": {
+    "SkillPatterns": {
+      "description": "Globs over skill names; a leading `!` excludes. Omit to include every skill in the root.",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

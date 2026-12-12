@@ -1,28 +1,28 @@
 //! The optional `skillset.yaml` at the skills root. It names the skill set,
 //! gives its version, and may narrow which skills of the root belong to it.
 //!
-//! Name and version are validated but not used yet.
+//! The format is defined by `schemas/skillset.v1.schema.json`; `build.rs`
+//! generates [`manifest`] from it. Name and version are validated but not
+//! used yet.
 
 use std::{io, path::Path};
 
 use anyhow::Context;
-use serde::Deserialize;
 
 use crate::filter::SkillFilter;
 
+/// Types generated from `schemas/skillset.v1.schema.json`.
+#[expect(
+    clippy::disallowed_types,
+    clippy::unwrap_used,
+    reason = "typify checks `pattern` with a LazyLock regex built by unwrap() on a constant"
+)]
+mod manifest {
+    include!(concat!(env!("OUT_DIR"), "/skillset_manifest.rs"));
+}
+
 /// File name of the manifest, at the skills root.
 const MANIFEST: &str = "skillset.yaml";
-/// The only `manifestVersion` this server reads.
-const MANIFEST_VERSION: u32 = 1;
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct ManifestDto {
-    manifest_version: u32,
-    name: String,
-    version: String,
-    skills: Option<Vec<String>>,
-}
 
 /// Which skills of the root belong to the skill set.
 #[derive(Debug)]
@@ -46,19 +46,14 @@ impl Members {
     }
 
     fn parse(text: &str) -> anyhow::Result<Self> {
-        let dto: ManifestDto = yaml_serde::from_str(text)?;
-        anyhow::ensure!(
-            dto.manifest_version == MANIFEST_VERSION,
-            "unsupported manifestVersion {}, this server reads {MANIFEST_VERSION}",
-            dto.manifest_version
-        );
-        anyhow::ensure!(!dto.name.trim().is_empty(), "`name` is empty");
-        anyhow::ensure!(!dto.version.trim().is_empty(), "`version` is empty");
-        match dto.skills {
+        // The path names the field, since the generated checks do not.
+        let manifest: manifest::SkillsetManifest =
+            serde_path_to_error::deserialize(yaml_serde::Deserializer::from_str(text))?;
+        match manifest.skills {
             None => Ok(Self::All),
-            Some(patterns) => {
-                // An empty list would mean every skill, like no list: refuse it
-                // so that `skills: []` is not read as "no skills".
+            Some(manifest::SkillPatterns(patterns)) => {
+                // The schema's `minItems: 1`, which the generated type does not
+                // check. An empty list would mean every skill, like no list.
                 anyhow::ensure!(
                     !patterns.is_empty(),
                     "`skills` is empty; omit it to include every skill"
@@ -135,7 +130,7 @@ mod tests {
     #[test]
     fn unknown_manifest_version_is_refused() {
         let err = error("manifestVersion: 2\nname: s\nversion: v\n");
-        assert!(err.contains("unsupported manifestVersion 2"), "{err}");
+        assert!(err.contains("manifestVersion: invalid value"), "{err}");
     }
 
     #[test]
@@ -147,16 +142,18 @@ mod tests {
 
     #[test]
     fn blank_name_or_version_is_refused() {
-        assert!(error("manifestVersion: 1\nname: ' '\nversion: v\n").contains("`name` is empty"));
-        assert!(error("manifestVersion: 1\nname: s\nversion: ''\n").contains("`version` is empty"));
+        let err = error("manifestVersion: 1\nname: ' '\nversion: v\n");
+        assert!(err.contains("name: doesn't match pattern"), "{err}");
+        let err = error("manifestVersion: 1\nname: s\nversion: ''\n");
+        assert!(err.contains("version: doesn't match pattern"), "{err}");
     }
 
     #[test]
     fn unquoted_numeric_version_keeps_its_text() {
         // Versions compare as text, so `1.10` must not become the number 1.1.
-        let dto: ManifestDto =
+        let m: manifest::SkillsetManifest =
             yaml_serde::from_str("manifestVersion: 1\nname: s\nversion: 1.10\n").unwrap();
-        assert_eq!(dto.version, "1.10");
+        assert_eq!(m.version.as_str(), "1.10");
     }
 
     #[test]
