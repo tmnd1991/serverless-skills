@@ -220,7 +220,8 @@ flowchart TB
 
 | Environment / Node | Containers Deployed | Notes |
 |---|---|---|
-| Maintainer workstation | Build toolchain, Terraform | `scripts/deploy.sh` runs `build.sh`, then `terraform apply`, then prints `/version`. It never uploads skills. <!-- TODO(owner): no deploy pipeline exists in this repo (CI only runs the checks); confirm whether deploys stay manual. --> |
+| Maintainer workstation | Build toolchain, Terraform | `scripts/deploy.sh` runs `build.sh`, then `terraform apply`, then prints `/version`. It never uploads skills. |
+| GitHub Actions (`deploy.yml`) | Build toolchain, Terraform | Runs `scripts/deploy.sh --no-skills` for `main` after approval in the `production` environment. Gets AWS credentials through OIDC. |
 | AWS Lambda (one function, default name `skills-server`) | LWA layer, `bootstrap`, bundled `skills/` (bundled mode) | Zip built from `dist/`. `source_code_hash` redeploys on any binary or skill change. |
 | Lambda Function URL | — | `authorization_type = NONE`, plus the two resource-policy statements a public URL needs (`lambda:InvokeFunctionUrl`, `lambda:InvokeFunction` via URL). |
 | S3 (S3 mode) | Skills tarball | Private, versioned. Rollback = restore an older object version. Publish once after the first apply, or cold starts fail. |
