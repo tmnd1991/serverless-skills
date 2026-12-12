@@ -1,0 +1,429 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Get started with skills-server</title>
+  <meta name="description" content="Run skills-server locally, add a skill, deploy it to AWS Lambda with Terraform, and connect Claude Code or GitHub Copilot.">
+  <meta name="theme-color" content="#20284d">
+  <link rel="canonical" href="https://tmnd1991.github.io/serverless-skills/get-started.html">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Get started with skills-server">
+  <meta property="og:description" content="From a local run to a connected agent: run, add a skill, deploy to AWS Lambda, connect Claude Code or GitHub Copilot.">
+  <meta property="og:url" content="https://tmnd1991.github.io/serverless-skills/get-started.html">
+  <meta property="og:image" content="https://tmnd1991.github.io/serverless-skills/assets/og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="preload" href="assets/fonts/poppins-latin-400.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="assets/fonts/poppins-latin-800.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="assets/site.css">
+  <script src="assets/site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="wrap site-header__inner">
+      <a class="wordmark" href="./" translate="no">skills-<span>server</span></a>
+      <nav class="site-nav" aria-label="Main">
+        <a class="nav-text" href="./#why">Why</a>
+        <a class="nav-text" href="./#how">How it works</a>
+        <a class="nav-text" href="./#configure">Connect</a>
+        <a class="nav-text" href="get-started.html" aria-current="page">Get started</a>
+        <a class="nav-gh" href="https://github.com/tmnd1991/serverless-skills" aria-label="Source code on GitHub">
+          <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+        </a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="page-head" aria-labelledby="page-title">
+      <div class="wrap">
+        <h1 id="page-title">Get started</h1>
+        <p class="lead">Run the server on your machine, add a skill, deploy it to your AWS account and connect your agent. Each step builds on the one before.</p>
+        <nav class="paths" aria-label="Jump to">
+          <a href="#local">Run it locally <span>Nix only</span></a>
+          <a href="#deploy">Deploy to AWS <span>Terraform</span></a>
+          <a href="#connect">Connect an agent <span>.mcp.json</span></a>
+        </nav>
+      </div>
+    </section>
+
+    <div class="wrap guide">
+      <nav class="toc" aria-label="Steps" data-toc>
+        <p>On this page</p>
+        <ol>
+          <li><a href="#before"><span class="n"></span>Before you start</a></li>
+          <li><a href="#local"><span class="n">1</span>Run it locally</a></li>
+          <li><a href="#skill"><span class="n">2</span>Add a skill</a></li>
+          <li><a href="#deploy"><span class="n">3</span>Deploy to AWS</a></li>
+          <li><a href="#test"><span class="n">4</span>Test the deployment</a></li>
+          <li><a href="#connect"><span class="n">5</span>Connect your agent</a></li>
+          <li><a href="#s3"><span class="n">6</span>Serve skills from S3</a></li>
+          <li><a href="#entra"><span class="n">7</span>Log in with Entra ID</a></li>
+          <li><a href="#operate"><span class="n">8</span>Run it day to day</a></li>
+          <li><a href="#reference"><span class="n"></span>Reference</a></li>
+        </ol>
+      </nav>
+
+      <div class="guide__body">
+        <section class="step" id="before" aria-labelledby="before-title">
+          <div class="step__head"><h2 id="before-title">Before you start</h2></div>
+          <ul class="checklist">
+            <li><strong>Nix.</strong> Every script runs in the pinned toolchain of <code>shell.nix</code>. Outside Nix, macOS fails to link the tests (<code>-liconv</code>). <a href="https://nixos.org/download/">Install Nix</a>.</li>
+            <li><strong>For the deploy:</strong> an AWS account with credentials for Terraform, Terraform 1.10 or later, and an S3 bucket for the Terraform state.</li>
+            <li><strong>Optional:</strong> a Microsoft Entra ID tenant where you can register apps, if users should log in with their work account.</li>
+          </ul>
+        </section>
+
+        <section class="step" id="local" aria-labelledby="local-title">
+          <div class="step__head"><span class="step__num" aria-hidden="true">1</span><h2 id="local-title">Run it locally</h2></div>
+          <p>Clone the repository and enter the toolchain. With direnv, run <code>direnv allow</code> once instead, and <code>.envrc</code> loads it on <code>cd</code>.</p>
+          <div class="code">
+            <pre><code data-lang="sh">git clone https://github.com/tmnd1991/serverless-skills.git
+cd serverless-skills
+nix-shell</code></pre>
+          </div>
+          <p>Start the server with a development token. The bundle signing key must be at least 32 bytes, or the server refuses to start.</p>
+          <div class="code">
+            <span class="code__label">Shell 1</span>
+            <pre><code data-lang="sh">export TOKEN=dev-token
+export BUNDLE_SIGNING_KEY=dev-signing-key-0123456789abcdefghij   # at least 32 bytes
+MCP_BEARER_TOKEN=$TOKEN cargo run</code></pre>
+          </div>
+          <p>In a second shell, define a helper that sends one MCP request. Protocol <code>2026-07-28</code> needs the <code>MCP-Protocol-Version</code>, <code>Mcp-Method</code> and <code>Mcp-Name</code> headers and the <code>_meta</code> block. Without them, the server answers <code>-32020</code>.</p>
+          <div class="code">
+            <span class="code__label">Shell 2</span>
+            <pre><code data-lang="sh">export TOKEN=dev-token
+call() { # $1=method  $2=extra params json (may be empty)  $3=Mcp-Name (optional)
+  curl -s ${URL:-http://localhost:8080/mcp} \
+    -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+    -H 'MCP-Protocol-Version: 2026-07-28' -H "Mcp-Method: $1" ${3:+-H "Mcp-Name: $3"} \
+    -H "Authorization: Bearer $TOKEN" \
+    -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$1\",\"params\":{$2\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{},\"io.modelcontextprotocol/clientInfo\":{\"name\":\"t\",\"version\":\"1\"}}}}"
+}
+call skills/list
+call resources/read '"uri":"skill://hello/SKILL.md",' skill://hello/SKILL.md</code></pre>
+          </div>
+          <p class="result"><code>skills/list</code> returns the sample skill <code>hello</code>. <code>resources/read</code> returns its <code>SKILL.md</code>.</p>
+          <p>Check the open health route and the token check:</p>
+          <div class="code">
+            <pre><code data-lang="sh">curl -i localhost:8080/healthz   # 200, no token needed
+curl -s -o /dev/null -w '%{http_code}\n' -X POST localhost:8080/mcp \
+  -H 'Authorization: Bearer wrong'   # 401</code></pre>
+          </div>
+          <p>Before you change code, run the quality gates: <code>./scripts/check.sh</code> runs fmt, clippy and the tests. <code>./scripts/check-full.sh</code> adds the dependency and Terraform checks.</p>
+        </section>
+
+        <section class="step" id="skill" aria-labelledby="skill-title">
+          <div class="step__head"><span class="step__num" aria-hidden="true">2</span><h2 id="skill-title">Add a skill</h2></div>
+          <ol>
+            <li>Create <code>skills/&lt;name&gt;/SKILL.md</code> with frontmatter and the instructions for the agent:
+              <div class="code">
+                <span class="code__label">skills/git-commit/SKILL.md</span>
+                <pre><code data-lang="md">---
+name: git-commit
+description: Writes commit messages in the team's style. Use when the user asks to commit staged changes.
+---
+
+# Git commit
+
+Write the steps the agent follows here.</code></pre>
+              </div>
+              <code>name</code> must equal the folder name, otherwise the server rejects the skill. <code>description</code> takes 1 to 1024 characters: say what the skill does and when to use it.
+            </li>
+            <li>Add supporting files in the same folder. Each file is served as <code>skill://&lt;name&gt;/&lt;file&gt;</code>.</li>
+            <li>Restart <code>cargo run</code> and run <code>call skills/list</code> again. The server loads bundled skills once, at start.</li>
+          </ol>
+          <div class="callout">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>
+            <p>MCP clients do not write resources to disk. For a skill with files, the server appends a fixed block to <code>SKILL.md</code>. It tells the agent to read <code>bundle://&lt;name&gt;</code>, which holds a signed download command. Only skills directly under <code>skills/</code> get one.</p>
+          </div>
+        </section>
+
+        <section class="step" id="deploy" aria-labelledby="deploy-title">
+          <div class="step__head"><span class="step__num" aria-hidden="true">3</span><h2 id="deploy-title">Deploy to AWS</h2></div>
+          <p>Terraform keeps its state in S3. The state holds the bearer token and the signing key.</p>
+          <ol>
+            <li>Create a private, versioned S3 bucket for the state, and restrict read access to it. This module does not manage the bucket.</li>
+            <li>Copy the two example files, then set the bucket name and the region in them:
+              <div class="code">
+                <pre><code data-lang="sh">cd terraform
+cp s3.tfbackend.example s3.tfbackend          # bucket and region of the state
+cp terraform.tfvars.example terraform.tfvars  # region to deploy into
+terraform init -backend-config=s3.tfbackend
+cd ..</code></pre>
+              </div>
+              Git ignores both copies.
+            </li>
+            <li>Build and apply in one step. The script prints the git SHA of the live version at the end.
+              <div class="code">
+                <pre><code data-lang="sh">./scripts/deploy.sh</code></pre>
+              </div>
+            </li>
+          </ol>
+          <h3>What Terraform creates</h3>
+          <ul>
+            <li>The Lambda function: <code>provided.al2023</code>, arm64, 256&nbsp;MB, 10&nbsp;s timeout, with the Lambda Web Adapter layer.</li>
+            <li>An IAM role with only <code>AWSLambdaBasicExecutionRole</code>, and a log group with 14-day retention.</li>
+            <li>A Function URL (<code>NONE</code>, <code>BUFFERED</code>) and the two resource-policy statements it needs. Without them, every request gets <code>403</code>.</li>
+            <li>A random 48-character bearer token and a random signing key, passed to the function as <code>MCP_BEARER_TOKEN</code> and <code>BUNDLE_SIGNING_KEY</code>.</li>
+          </ul>
+          <p>Renovate keeps the Lambda Web Adapter layer version current in <code>terraform/variables.tf</code>. Set <code>lwa_layer_version</code> in <code>terraform.tfvars</code> only to pin another version.</p>
+        </section>
+
+        <section class="step" id="test" aria-labelledby="test-title">
+          <div class="step__head"><span class="step__num" aria-hidden="true">4</span><h2 id="test-title">Test the deployment</h2></div>
+          <p>Point the <code>call</code> helper from step 1 at the deployed endpoint:</p>
+          <div class="code">
+            <pre><code data-lang="sh">cd terraform
+export URL=$(terraform output -raw mcp_endpoint)
+export TOKEN=$(terraform output -raw bearer_token)
+call skills/list
+curl -i "$(terraform output -raw function_url)healthz"
+curl "$(terraform output -raw function_url)version"   # git SHA the binary was built from</code></pre>
+          </div>
+          <p>To use a UI, run <code>npx @modelcontextprotocol/inspector</code>. Choose the <em>Streamable HTTP</em> transport, enter <code>$URL</code>, and add the header <code>Authorization: Bearer $TOKEN</code>.</p>
+          <div class="callout">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>
+            <p>Behind the Function URL, clients receive <code>WWW-Authenticate</code> as <code>x-amzn-Remapped-www-authenticate</code>. Read that header when you debug a <code>401</code> or <code>403</code> with <code>curl</code>.</p>
+          </div>
+        </section>
+
+        <section class="step" id="connect" aria-labelledby="connect-title">
+          <div class="step__head"><span class="step__num" aria-hidden="true">5</span><h2 id="connect-title">Connect your agent</h2></div>
+          <p>Put a <code>.mcp.json</code> at the root of the project. Replace the URL with your <code>mcp_endpoint</code>. Or <a href="./#configure">generate the file</a> on the home page.</p>
+
+          <div class="tabs" data-tabs>
+            <div role="tablist" aria-label="Login type">
+              <button type="button" role="tab" id="tab-token" aria-controls="panel-token" aria-selected="true">Bearer token</button>
+              <button type="button" role="tab" id="tab-entra" aria-controls="panel-entra" aria-selected="false" tabindex="-1">Entra ID</button>
+            </div>
+            <div role="tabpanel" id="panel-token" aria-labelledby="tab-token" tabindex="0">
+              <div class="code">
+                <span class="code__label">.mcp.json</span>
+                <pre><code data-lang="json">{
+  "mcpServers": {
+    "skills": {
+      "type": "http",
+      "url": "https://&lt;url-id&gt;.lambda-url.&lt;region&gt;.on.aws/mcp?skills=git-*,aws-*,!aws-legacy",
+      "headers": {
+        "Authorization": "Bearer ${SKILLS_MCP_TOKEN}"
+      }
+    }
+  }
+}</code></pre>
+              </div>
+              <p>Claude Code expands <code>${SKILLS_MCP_TOKEN}</code> from the environment when it starts, so you can commit the file without the token. Each user sets it once:</p>
+              <div class="code">
+                <pre><code data-lang="sh" data-wrap>export SKILLS_MCP_TOKEN=$(terraform -chdir=terraform output -raw bearer_token)</code></pre>
+              </div>
+            </div>
+            <div role="tabpanel" id="panel-entra" aria-labelledby="tab-entra" tabindex="0" hidden>
+              <p>Set up the login first (<a href="#entra">step 7</a>). Then add the server with the client app ID and the callback port of its redirect URI:</p>
+              <div class="code">
+                <pre><code data-lang="sh" data-wrap>claude mcp add --transport http --client-id &lt;client app id&gt; --callback-port 33418 skills "$URL"</code></pre>
+              </div>
+              <p>Or commit a <code>.mcp.json</code> without a token header. Claude Code reads <code>oauth</code>. VS Code GitHub Copilot reads <code>oauthClientId</code> and <code>auth.redirectPort</code>, and marks <code>oauth</code> as deprecated. Keep both, so one file works in both clients:</p>
+              <div class="code">
+                <span class="code__label">.mcp.json</span>
+                <pre><code data-lang="json">{
+  "mcpServers": {
+    "skills": {
+      "type": "http",
+      "url": "https://&lt;url-id&gt;.lambda-url.&lt;region&gt;.on.aws/mcp",
+      "oauth": {
+        "clientId": "&lt;client app id&gt;",
+        "callbackPort": 33418
+      },
+      "oauthClientId": "&lt;client app id&gt;",
+      "auth": {
+        "redirectPort": 33418
+      }
+    }
+  }
+}</code></pre>
+              </div>
+              <p>Claude Code opens the browser for the Entra login on first use.</p>
+            </div>
+          </div>
+
+          <h3>Filter skills per project</h3>
+          <p><code>?skills=</code> takes comma-separated globs matched against skill names. A <code>!</code> prefix excludes. Skills that do not match are left out of <code>skills/list</code> and <code>resources/list</code>. An invalid pattern returns <code>-32602</code>. The filter is a convenience, not access control: anyone with the token can drop the parameter.</p>
+
+          <h3>Allow skill downloads without a prompt</h3>
+          <p>A skill with files makes the agent run a <code>curl</code> and <code>tar</code> command. To skip the permission prompt for every skill, allow both commands once in <code>.claude/settings.json</code>:</p>
+          <div class="code">
+            <span class="code__label">.claude/settings.json</span>
+            <pre><code data-lang="json">{
+  "permissions": {
+    "allow": [
+      "Bash(curl -fsSL --create-dirs -o .tmp-skills/*)",
+      "Bash(tar -xzf .tmp-skills/*)"
+    ]
+  }
+}</code></pre>
+          </div>
+          <div class="callout callout--warn">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></svg>
+            <p>The <code>curl</code> rule does not limit the host or the other arguments. It lets the agent call any URL without a prompt. Skip it if the agent handles untrusted content.</p>
+          </div>
+        </section>
+
+        <section class="step" id="s3" aria-labelledby="s3-title">
+          <div class="step__head"><span class="step__num step__num--opt" aria-hidden="true">6</span><h2 id="s3-title">Optional: serve skills from S3</h2></div>
+          <p>Publish skills without a redeploy. Terraform creates a private, versioned bucket, grants the function <code>s3:GetObject</code> on the tarball, and sets <code>SKILLS_S3_URI</code>.</p>
+          <div class="code">
+            <pre><code data-lang="sh">./scripts/build.sh --no-skills
+terraform -chdir=terraform apply -var skills_source=s3
+tar -czf - -C skills . | aws s3 cp - "$(terraform -chdir=terraform output -raw skills_s3_uri)"</code></pre>
+          </div>
+          <div class="callout callout--warn">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></svg>
+            <p>Upload the tarball right after the first apply. Until it exists, cold starts fail because there is nothing to fetch.</p>
+          </div>
+          <p>From then on, deploy code with <code>./scripts/deploy.sh --no-skills</code>. The script never uploads skills.</p>
+          <h3>How updates reach the function</h3>
+          <ul>
+            <li><strong>Cold start:</strong> the function streams the tarball from S3, unpacks it to <code>/tmp/skills</code> and holds the catalog in memory.</li>
+            <li><strong>Warm:</strong> on an authenticated <code>/mcp</code> request, if <code>SKILLS_REFRESH_SECS</code> (60&nbsp;s) have passed since the last check, a background task makes a conditional <code>GetObject</code>. An unchanged tarball costs one <code>304</code>.</li>
+            <li><strong>Bounded wait:</strong> the request waits up to <code>SKILLS_REFRESH_WAIT_MS</code> (300&nbsp;ms). If the update finishes in time, this request already sees the new skills.</li>
+            <li><strong>Failures:</strong> S3 errors, timeouts and bad archives are logged, and the old skills keep serving.</li>
+            <li><strong>Size limit:</strong> a tarball that unpacks to more than <code>SKILLS_MAX_MB</code> is refused. The limit is 30% of the function memory: 76&nbsp;MB at 256&nbsp;MB. Raise <code>memory_size</code> if a publish is refused.</li>
+          </ul>
+          <h3>Publish from CI</h3>
+          <p>To publish from a separate skills repository, run the same upload in its pipeline, with credentials allowed to <code>s3:PutObject</code>. In GitHub Actions:</p>
+          <div class="code">
+            <pre><code data-lang="yaml" data-wrap>- run: tar -czf - -C skills . | aws s3 cp - "$SKILLS_S3_URI"</code></pre>
+          </div>
+        </section>
+
+        <section class="step" id="entra" aria-labelledby="entra-title">
+          <div class="step__head"><span class="step__num step__num--opt" aria-hidden="true">7</span><h2 id="entra-title">Optional: log in with Entra ID</h2></div>
+          <p>Users then log in from the MCP client, and only users with your app role get in. The static token keeps working. MCP clients cannot log in to Entra directly, so the server advertises itself as the OAuth authorization server and forwards the login to Entra.</p>
+          <h3>Register the apps</h3>
+          <p>Create the app registrations by hand. Terraform does not manage them.</p>
+          <ol>
+            <li>Register the <strong>API</strong> app, single tenant. Its client ID is <code>ENTRA_CLIENT_ID</code>.</li>
+            <li>In its manifest, set <code>requestedAccessTokenVersion</code> to <code>2</code>. The server accepts only v2 tokens.</li>
+            <li>Under <em>Expose an API</em>, set the App ID URI <code>api://&lt;api client id&gt;</code> and add a scope, for example <code>skills.read</code>. The full scope is <code>ENTRA_SCOPE</code>.</li>
+            <li>Under <em>App roles</em>, add a role for users, for example <code>Skills.Reader</code>. This is <code>ENTRA_REQUIRED_ROLE</code>. The role value must differ from the scope value, ignoring case.</li>
+            <li>In <em>Enterprise applications</em>, open the API app and assign the role to each user or group that may use the skills. Users without the role get <code>403</code>.</li>
+            <li>Register the <strong>client</strong> app as a public client with the redirect URI <code>http://localhost:33418/callback</code>. Its client ID goes into the MCP client configuration.</li>
+            <li>For GitHub Copilot, also add the redirect URI <code>http://127.0.0.1/</code> to the client app. The portal can reject it, so use the Azure CLI. The flag replaces the whole list:
+              <div class="code">
+                <pre><code data-lang="sh">az login --tenant &lt;tenant id&gt;
+az ad app update --id &lt;client app id&gt; \
+  --public-client-redirect-uris "http://localhost:33418/callback" "http://127.0.0.1/"
+az ad app show --id &lt;client app id&gt; --query publicClient.redirectUris</code></pre>
+              </div>
+            </li>
+          </ol>
+          <h3>Configure the server</h3>
+          <p>Set all four <code>entra_*</code> variables in <code>terraform.tfvars</code>, or none, then apply:</p>
+          <div class="code">
+            <span class="code__label">terraform/terraform.tfvars</span>
+            <pre><code data-lang="hcl">entra_tenant_id     = "&lt;tenant id&gt;"
+entra_client_id     = "&lt;api client id&gt;"
+entra_required_role = "Skills.Reader"
+entra_scope         = "api://&lt;api client id&gt;/skills.read"</code></pre>
+          </div>
+          <p>Then connect the client with the <a href="#connect">Entra ID tab of step 5</a>.</p>
+          <div class="callout">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>
+            <p>After a failed login, Claude Code can keep the old OAuth endpoints for the same server name. Add the server again under a new name to test metadata changes.</p>
+          </div>
+        </section>
+
+        <section class="step" id="operate" aria-labelledby="operate-title">
+          <div class="step__head"><span class="step__num" aria-hidden="true">8</span><h2 id="operate-title">Run it day to day</h2></div>
+          <h3>Rotate secrets</h3>
+          <div class="code">
+            <pre><code data-lang="sh">terraform apply -replace=random_password.bearer       # new bearer token
+terraform apply -replace=random_password.bundle_key   # new signing key: issued links stop working</code></pre>
+          </div>
+          <h3>Pin the host allowlist</h3>
+          <p>The Function URL host exists only after the first apply, so <code>allowed_hosts</code> defaults to <code>*</code> and the token is the access control. To pin it afterwards:</p>
+          <div class="code">
+            <pre><code data-lang="sh" data-wrap>terraform apply -var "allowed_hosts=$(terraform output -raw function_url | sed -E 's#https://([^/]+)/#\1#')"</code></pre>
+          </div>
+          <h3>Count skill use</h3>
+          <p>Each <code>skills/get</code> call and each <code>resources/read</code> of a <code>SKILL.md</code> logs one <code>skill used</code> line. With Entra ID it includes the <code>oid</code> and <code>preferred_username</code> claims, so the log group holds personal data. Query <code>/aws/lambda/&lt;function_name&gt;</code> in CloudWatch Logs Insights:</p>
+          <div class="code">
+            <pre><code data-lang="text">filter fields.message = "skill used"
+| stats count(*) as uses by fields.skill, fields.user, fields.auth
+| sort uses desc</code></pre>
+          </div>
+          <h3>Roll back skills</h3>
+          <p>In S3 mode, restore an earlier version of the tarball object. The bucket keeps versions. In bundled mode, deploy an earlier commit.</p>
+        </section>
+
+        <section class="step" id="reference" aria-labelledby="reference-title">
+          <div class="step__head"><h2 id="reference-title">Reference</h2></div>
+          <h3>Environment variables</h3>
+          <p>Terraform sets these on the function. Set them yourself for a local run.</p>
+          <div class="ref-wrap" role="region" aria-label="Environment variables" tabindex="0">
+            <table class="ref">
+              <thead><tr><th scope="col">Variable</th><th scope="col">Default</th><th scope="col">Meaning</th></tr></thead>
+              <tbody>
+                <tr><td><code>MCP_BEARER_TOKEN</code></td><td>unset</td><td>Static token that <code>/mcp</code> accepts. Set it, the four <code>ENTRA_*</code> variables, or both. With neither, the server refuses to start.</td></tr>
+                <tr><td><code>ENTRA_TENANT_ID</code></td><td>unset</td><td>Entra ID tenant GUID. The server derives the issuer, JWKS, authorize and token URLs from it.</td></tr>
+                <tr><td><code>ENTRA_CLIENT_ID</code></td><td>unset</td><td>Client ID of the API app registration. Tokens must have it as <code>aud</code>.</td></tr>
+                <tr><td><code>ENTRA_REQUIRED_ROLE</code></td><td>unset</td><td>App role that tokens must carry in <code>roles</code>, for example <code>Skills.Reader</code>.</td></tr>
+                <tr><td><code>ENTRA_SCOPE</code></td><td>unset</td><td>Scope advertised to clients, for example <code>api://&lt;client id&gt;/skills.read</code>. The server also advertises <code>offline_access</code>.</td></tr>
+                <tr><td><code>BUNDLE_SIGNING_KEY</code></td><td>required</td><td>HMAC key for the skill download URLs. At least 32 bytes.</td></tr>
+                <tr><td><code>BUNDLE_URL_TTL_SECS</code></td><td><code>300</code></td><td>Seconds a signed download URL stays valid. Must be above 0.</td></tr>
+                <tr><td><code>SKILLS_DIR</code></td><td><code>./skills</code></td><td>Bundled mode: skills root. <code>/var/task/skills</code> on Lambda.</td></tr>
+                <tr><td><code>SKILLS_S3_URI</code></td><td>unset</td><td><code>s3://bucket/key</code> of a skills <code>.tar.gz</code>. When set, it replaces <code>SKILLS_DIR</code>.</td></tr>
+                <tr><td><code>SKILLS_REFRESH_SECS</code></td><td><code>60</code></td><td>S3 mode: minimum seconds between update checks. <code>0</code> means cold start only.</td></tr>
+                <tr><td><code>SKILLS_REFRESH_WAIT_MS</code></td><td><code>300</code></td><td>S3 mode: how long a request waits for a running update.</td></tr>
+                <tr><td><code>SKILLS_FETCH_TIMEOUT_SECS</code></td><td><code>5</code></td><td>S3 mode: connect and read timeout. A whole refresh is capped at twice this.</td></tr>
+                <tr><td><code>SKILLS_MAX_MB</code></td><td>30% of memory</td><td>S3 mode: most MB of files a tarball may unpack to. No limit outside Lambda.</td></tr>
+                <tr><td><code>PORT</code></td><td><code>8080</code></td><td>Listen port.</td></tr>
+                <tr><td><code>MCP_ALLOWED_HOSTS</code></td><td>loopback</td><td><code>Host</code> header allowlist against DNS rebinding. <code>*</code> means any host, or give a comma-separated list.</td></tr>
+                <tr><td><code>RUST_LOG</code></td><td><code>info,rmcp=warn</code></td><td>Log filter. Logs are JSON on stdout.</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <h3>Routes</h3>
+          <div class="ref-wrap" role="region" aria-label="Routes" tabindex="0">
+            <table class="ref">
+              <thead><tr><th scope="col">Route</th><th scope="col">Access</th><th scope="col">Purpose</th></tr></thead>
+              <tbody>
+                <tr><td><code>POST /mcp</code></td><td>Bearer token</td><td>MCP: <code>skills/list</code>, <code>skills/get</code>, <code>resources/list</code>, <code>resources/read</code>, <code>resources/directory/read</code>.</td></tr>
+                <tr><td><code>GET /bundle/{name}</code></td><td>Signed URL</td><td>A skill’s files as <code>tar.gz</code>.</td></tr>
+                <tr><td><code>GET /healthz</code></td><td>Open</td><td>Health check. The Lambda Web Adapter waits for it.</td></tr>
+                <tr><td><code>GET /version</code></td><td>Open</td><td>Git SHA of the build.</td></tr>
+                <tr><td><code>/.well-known/oauth-*</code>, <code>/oauth/*</code></td><td>Open</td><td>Only with Entra ID: OAuth discovery and the login pass-through.</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p>For the full design, read <a href="https://github.com/tmnd1991/serverless-skills/blob/main/docs/ARCHITECTURE.md">ARCHITECTURE.md</a> and the <a href="https://github.com/tmnd1991/serverless-skills/tree/main/docs/documents/architecture/adr">decision records</a>.</p>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap site-footer__inner">
+      <div>
+        <a class="wordmark" href="./" translate="no">skills-<span>server</span></a>
+        <p>An MCP server for Agent Skills, written in Rust with axum and rmcp.</p>
+      </div>
+      <nav aria-label="Footer">
+        <ul>
+          <li><a href="get-started.html">Get started</a></li>
+          <li><a href="https://github.com/tmnd1991/serverless-skills/blob/main/docs/ARCHITECTURE.md">Architecture</a></li>
+          <li><a href="#reference">Configuration</a></li>
+          <li><a href="https://github.com/tmnd1991/serverless-skills/tree/main/docs/documents/architecture/adr">Decision records</a></li>
+          <li><a href="https://github.com/tmnd1991/serverless-skills/blob/main/README.md">README</a></li>
+          <li><a href="https://github.com/tmnd1991/serverless-skills">GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </footer>
+</body>
+</html>

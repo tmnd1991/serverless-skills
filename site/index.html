@@ -1,0 +1,296 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>skills-server: govern your team’s agent skills from one place</title>
+  <meta name="description" content="Publish agent skills once. Every Claude Code and GitHub Copilot user gets the update within about a minute, and you see which skills people use. Runs in your AWS account.">
+  <meta name="theme-color" content="#20284d">
+  <link rel="canonical" href="https://tmnd1991.github.io/serverless-skills/">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="skills-server: govern your team’s agent skills from one place">
+  <meta property="og:description" content="Publish once, every agent updated within about a minute, and real usage numbers per skill.">
+  <meta property="og:url" content="https://tmnd1991.github.io/serverless-skills/">
+  <meta property="og:image" content="https://tmnd1991.github.io/serverless-skills/assets/og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="preload" href="assets/fonts/poppins-latin-400.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="assets/fonts/poppins-latin-800.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="assets/site.css">
+  <script src="assets/site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="wrap site-header__inner">
+      <a class="wordmark" href="./" translate="no">skills-<span>server</span></a>
+      <nav class="site-nav" aria-label="Main">
+        <a class="nav-text" href="#why">Why</a>
+        <a class="nav-text" href="#how">How it works</a>
+        <a class="nav-text" href="#configure">Connect</a>
+        <a class="btn btn--primary btn--small" href="get-started.html">Get started</a>
+        <a class="nav-gh" href="https://github.com/tmnd1991/serverless-skills" aria-label="Source code on GitHub">
+          <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+        </a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="wrap">
+        <div class="hero__copy">
+          <h1 id="hero-title">Every agent skill, governed from one place.</h1>
+          <p class="lead">Publish a skill once. Every <strong>Claude Code</strong> and <strong>GitHub Copilot</strong> user in your company picks it up within about a minute, and you see which skills people actually use.</p>
+          <div class="hero__actions">
+            <a class="btn btn--primary" href="get-started.html">Get started</a>
+            <a class="btn btn--ghost" href="https://github.com/tmnd1991/serverless-skills">
+              <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+              View on GitHub
+            </a>
+          </div>
+        </div>
+
+        <figure class="transform">
+          <div class="pane pane--tree">
+            <div class="pane__bar"><b>Your skills</b><span class="tag">1 change published</span></div>
+            <ul class="publish">
+              <li style="--i:0"><span translate="no">git-commit</span><em>Updated</em></li>
+              <li style="--i:1"><span translate="no">aws-deploy</span></li>
+              <li style="--i:2"><span translate="no">code-review</span></li>
+              <li style="--i:3"><span translate="no">onboarding</span></li>
+            </ul>
+          </div>
+
+          <div class="bridge" aria-hidden="true">
+            <span class="bridge__node">λ</span>
+            <span class="bridge__label">Live in about&nbsp;a&nbsp;minute</span>
+          </div>
+
+          <div class="pane pane--json">
+            <div class="pane__bar"><b>Skill use</b><span>last 7 days</span><span class="tag">Example data</span></div>
+            <ul class="usage">
+              <li style="--i:0;--v:100%"><span translate="no">git-commit</span><span class="usage__bar"></span><b>412</b></li>
+              <li style="--i:1;--v:65%"><span translate="no">aws-deploy</span><span class="usage__bar"></span><b>268</b></li>
+              <li style="--i:2;--v:46%"><span translate="no">code-review</span><span class="usage__bar"></span><b>191</b></li>
+              <li style="--i:3;--v:9%"><span translate="no">onboarding</span><span class="usage__bar"></span><b>37</b></li>
+            </ul>
+          </div>
+
+          <figcaption>Illustration with example numbers. The server logs every skill an agent loads. You count the logs per skill and per person with CloudWatch Logs Insights.</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="section" id="why" aria-labelledby="why-title">
+      <div class="wrap">
+        <div class="section__head">
+          <h2 id="why-title">Why serve skills from one place</h2>
+          <p class="lead muted">Skills copied into every repository drift apart, and nobody knows which ones help. A shared server fixes both.</p>
+        </div>
+        <div class="pillars">
+          <article class="pillar">
+            <span class="pillar__icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg></span>
+            <h3>Govern skills centrally</h3>
+            <p>Skills live in one repository. A change goes through review, then reaches every agent in about a minute. Nobody copies, pulls or reinstalls anything.</p>
+            <ul>
+              <li>One source of truth, instead of copies that drift across repositories.</li>
+              <li>A bad change? Restore the previous version, and every agent gets it back.</li>
+              <li>Skills ship with their scripts and templates, not only instructions.</li>
+            </ul>
+          </article>
+          <article class="pillar pillar--deep">
+            <span class="pillar__icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg></span>
+            <h3>Know what gets used</h3>
+            <p>Every time an agent loads a skill, the server logs it. You see which skills earn their keep, and which ones nobody opens.</p>
+            <ul>
+              <li>Usage per skill and, with company login, per person.</li>
+              <li>Retire unused skills. Invest in the ones people rely on.</li>
+              <li>Show what your skills programme is worth, with numbers.</li>
+            </ul>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section--mist" id="teams" aria-labelledby="teams-title">
+      <div class="wrap">
+        <div class="section__head">
+          <h2 id="teams-title">Built for how companies work</h2>
+          <p class="lead muted">Each group gets what it needs from the same server.</p>
+        </div>
+        <div class="audiences">
+          <section class="audience" aria-labelledby="aud-sec">
+            <h3 id="aud-sec">Security and IT</h3>
+            <dl>
+              <dt>Company login</dt>
+              <dd>People sign in with their Microsoft Entra ID account. Only members of your app role get in. Remove someone from the group, and they lose access when their current sign-in expires.</dd>
+              <dt>Stays in your AWS account</dt>
+              <dd>No third-party service. The skills, the logs and the access rules stay with you.</dd>
+              <dt>A record of use</dt>
+              <dd>With company login, the logs show who loaded which skill, and when.</dd>
+            </dl>
+          </section>
+          <section class="audience" aria-labelledby="aud-dev">
+            <h3 id="aud-dev">Developers</h3>
+            <dl>
+              <dt>Nothing to install</dt>
+              <dd>The project commits one small file. New joiners get the team’s skills when they clone the repository.</dd>
+              <dt>One set for every assistant</dt>
+              <dd>Claude Code and GitHub Copilot read the same skills. No copy per tool, no lock-in to one vendor.</dd>
+              <dt>Only what the project needs</dt>
+              <dd>Each repository picks its own subset, so agents choose from fewer, better-matched skills.</dd>
+            </dl>
+          </section>
+          <section class="audience" aria-labelledby="aud-own">
+            <h3 id="aud-own">Skill owners</h3>
+            <dl>
+              <dt>Reviewed like code</dt>
+              <dd>Changes go through pull requests, and your pipeline publishes them. Nothing reaches agents without review.</dd>
+              <dt>Undo in one step</dt>
+              <dd>Every published version is kept. Roll back by restoring the previous one.</dd>
+              <dt>Small running cost</dt>
+              <dd>It runs on AWS Lambda and you pay per request. An idle server costs almost nothing.</dd>
+            </dl>
+          </section>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="how" aria-labelledby="how-title">
+      <div class="wrap">
+        <div class="section__head">
+          <h2 id="how-title">How it works</h2>
+          <p class="lead muted">Your team keeps working the way it already does. The server sits in between.</p>
+        </div>
+        <ol class="plainsteps">
+          <li>
+            <h3>Write skills in a repository</h3>
+            <p>A skill is a folder with instructions for the agent, plus any scripts it needs. Your team reviews changes in pull requests.</p>
+          </li>
+          <li>
+            <h3>Publish on merge</h3>
+            <p>Your pipeline uploads the skills to the server. It picks them up within about a minute, with no redeploy.</p>
+          </li>
+          <li>
+            <h3>Agents load what they need</h3>
+            <p>Claude Code and GitHub Copilot list the skills, and read one when a task calls for it. Each read is logged.</p>
+          </li>
+        </ol>
+        <p class="plainsteps__more"><a href="get-started.html">Read the setup guide</a> for the commands, the deployment and the company login.</p>
+      </div>
+    </section>
+
+    <section class="section section--deep" id="configure" aria-labelledby="configure-title">
+      <div class="wrap">
+        <div class="section__head">
+          <h2 id="configure-title">Connect a project in one file</h2>
+          <p class="lead">Fill in your endpoint and choose how users log in. Save the result as <code>.mcp.json</code> at the root of your project.</p>
+        </div>
+
+        <div class="builder" data-builder>
+          <form class="form" autocomplete="off" novalidate>
+            <div class="field">
+              <label for="b-endpoint">MCP endpoint</label>
+              <input id="b-endpoint" name="endpoint" type="url" inputmode="url" spellcheck="false" placeholder="https://abc123.lambda-url.eu-west-1.on.aws/mcp…" aria-describedby="b-endpoint-hint">
+              <p class="hint" id="b-endpoint-hint">Run <code>terraform -chdir=terraform output -raw mcp_endpoint</code> to get it.</p>
+            </div>
+
+            <fieldset class="field">
+              <legend>How users log in</legend>
+              <div class="seg">
+                <label><input type="radio" name="auth" value="token" checked><span>Bearer token</span></label>
+                <label><input type="radio" name="auth" value="entra"><span>Entra ID</span></label>
+              </div>
+            </fieldset>
+
+            <div class="field" data-when="entra" hidden>
+              <label for="b-client">Client app ID</label>
+              <input id="b-client" name="client" type="text" spellcheck="false" placeholder="00000000-0000-0000-0000-000000000000…" aria-describedby="b-client-hint">
+              <p class="hint" id="b-client-hint">The public client app registration, not the API app. Its redirect URI is <code>http://localhost:33418/callback</code>.</p>
+            </div>
+
+            <div class="field">
+              <label for="b-filter">Skills filter <span class="muted">(optional)</span></label>
+              <input id="b-filter" name="filter" type="text" spellcheck="false" placeholder="git-*,aws-*,!aws-legacy…" aria-describedby="b-filter-hint b-filter-error">
+              <p class="hint" id="b-filter-hint">Comma-separated globs. Start a pattern with <code>!</code> to exclude.</p>
+              <p class="field-error" id="b-filter-error" aria-live="polite"></p>
+            </div>
+
+            <div class="field">
+              <label for="b-names">Test the filter on your skill names</label>
+              <textarea id="b-names" name="names" spellcheck="false" rows="2">hello, git-commit, aws-deploy, aws-legacy</textarea>
+              <ul class="preview" data-preview aria-label="Filter result"></ul>
+              <p class="preview-summary" data-summary aria-live="polite"></p>
+            </div>
+          </form>
+
+          <div class="output">
+            <div class="code">
+              <span class="code__label">.mcp.json</span>
+              <pre><code data-lang="json" data-out="json" data-wrap></code></pre>
+            </div>
+            <div class="code">
+              <span class="code__label" data-out="extra-label"></span>
+              <pre><code data-lang="sh" data-out="extra" data-wrap></code></pre>
+            </div>
+            <p class="output__note" data-out="note"></p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="limits" aria-labelledby="limits-title">
+      <div class="wrap">
+        <div class="section__head">
+          <h2 id="limits-title">Before you decide</h2>
+          <p class="lead muted">What the server does not do yet.</p>
+        </div>
+        <ul class="limits">
+          <li><strong>No per-skill permissions.</strong> Everyone who gets in can read every skill. Per-project lists narrow what agents see, but they do not restrict access.</li>
+          <li><strong>No dashboard yet.</strong> Usage numbers come from a saved CloudWatch Logs Insights query.</li>
+          <li><strong>Rollback covers the whole set.</strong> Restoring a version brings back all skills as they were, not one skill.</li>
+          <li><strong>Instant updates need the S3 setup.</strong> If skills are packed into the function, a change needs a redeploy.</li>
+          <li><strong>Runs on AWS.</strong> You need an AWS account and Terraform to deploy it.</li>
+          <li><strong>One Entra ID tenant.</strong> Company login works with a single Microsoft Entra ID tenant.</li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="section section--deep" aria-labelledby="cta-title">
+      <div class="wrap cta">
+        <div>
+          <h2 id="cta-title">Try it before you roll it out</h2>
+          <p>Run the server on your laptop with your own skills. You need an AWS account only when you deploy it for the team.</p>
+        </div>
+        <div class="cta__actions">
+          <a class="btn btn--primary" href="get-started.html">Get started</a>
+          <a class="btn btn--ghost" href="https://github.com/tmnd1991/serverless-skills/blob/main/README.md">Read the README</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap site-footer__inner">
+      <div>
+        <a class="wordmark" href="./" translate="no">skills-<span>server</span></a>
+        <p>Publish, govern and measure your team’s agent skills from one place.</p>
+      </div>
+      <nav aria-label="Footer">
+        <ul>
+          <li><a href="get-started.html">Get started</a></li>
+          <li><a href="https://github.com/tmnd1991/serverless-skills/blob/main/docs/ARCHITECTURE.md">Architecture</a></li>
+          <li><a href="get-started.html#reference">Configuration</a></li>
+          <li><a href="https://github.com/tmnd1991/serverless-skills/tree/main/docs/documents/architecture/adr">Decision records</a></li>
+          <li><a href="https://github.com/tmnd1991/serverless-skills/blob/main/README.md">README</a></li>
+          <li><a href="https://github.com/tmnd1991/serverless-skills">GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </footer>
+</body>
+</html>
