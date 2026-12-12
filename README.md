@@ -50,7 +50,7 @@ Client ──HTTPS──▶ Function URL (auth NONE, BUFFERED)
 | `scripts/build.sh` | `cargo lambda build --release --arm64` → `dist/` (`bootstrap`, and `skills/` unless `--no-skills`) |
 | `scripts/deploy.sh` | `build.sh` + `terraform apply` (never uploads skills), then prints `/version` |
 | `terraform/` | Lambda, IAM role, Function URL with its permissions, log group, token, optional skills bucket |
-| `terraform/bootstrap/` | One-time setup for the Deploy workflow: GitHub OIDC provider and deploy role |
+| `terraform/bootstrap/` | One-time setup for CI: GitHub OIDC provider and deploy role, optional GitLab OIDC provider and skills publish role |
 
 ## Configuration (env vars)
 
@@ -207,7 +207,8 @@ because there is nothing to fetch.
 ```bash
 ./scripts/build.sh --no-skills
 terraform -chdir=terraform apply -var skills_source=s3
-tar -czf - -C skills . | aws s3 cp - "$(terraform -chdir=terraform output -raw skills_s3_uri)"
+tar -czf skills.tar.gz -C skills . && aws s3 cp skills.tar.gz "$(terraform -chdir=terraform output -raw skills_s3_uri)"
+rm -f skills.tar.gz
 ```
 
 How updates reach the function:
@@ -256,8 +257,56 @@ To publish from a separate skills repo, run the same upload in CI. For example, 
 Actions, with credentials allowed to `s3:PutObject`:
 
 ```yaml
-- run: tar -czf - -C skills . | aws s3 cp - "$SKILLS_S3_URI"
+- run: tar -czf skills.tar.gz -C skills . && aws s3 cp skills.tar.gz "$SKILLS_S3_URI"
 ```
+
+Do not stream `tar` into `aws s3 cp`: if `tar` fails midway, a truncated tarball can replace the
+good one.
+
+#### Publish from GitLab
+
+`terraform/bootstrap/` can create the AWS side for a gitlab.com project: the OIDC provider and the
+role `gitlab-skills-s3-upload`. Only the `main` branch of the project can use the role. It can only
+write `skills.tar.gz` in the skills bucket. Protect `main` in GitLab, because everyone who can push
+to it can publish skills.
+
+1. Do the [bootstrap setup](#deploy-from-github-actions), and set `gitlab_project` in
+   `terraform/bootstrap/terraform.tfvars`.
+2. If the provider or the role already exists, import it before you apply. Run in
+   `terraform/bootstrap/`:
+
+   ```bash
+   terraform import 'aws_iam_openid_connect_provider.gitlab[0]' <provider ARN>
+   terraform import 'aws_iam_role.gitlab_publish[0]' gitlab-skills-s3-upload
+   terraform import 'aws_iam_role_policy.gitlab_publish[0]' gitlab-skills-s3-upload:skills-upload
+   ```
+
+3. Run `terraform plan`. After an import, continue only if it destroys and replaces nothing. Then
+   run `terraform apply`.
+4. In GitLab, set the CI/CD variables `AWS_ROLE_ARN` (output `gitlab_publish_role_arn`),
+   `AWS_DEFAULT_REGION` and `S3_BUCKET`.
+5. Add the job:
+
+```yaml
+skills:s3:
+  stage: deploy
+  image: alpine:3.22
+  id_tokens:
+    AWS_ID_TOKEN:
+      aud: sts.amazonaws.com
+  variables:
+    AWS_WEB_IDENTITY_TOKEN_FILE: "$CI_PROJECT_DIR/.aws-id-token"
+  before_script:
+    - apk add --no-cache aws-cli
+  script:
+    - printf '%s' "$AWS_ID_TOKEN" > "$AWS_WEB_IDENTITY_TOKEN_FILE"
+    - tar -czf skills.tar.gz -C skills .
+    - aws s3 cp skills.tar.gz "s3://$S3_BUCKET/skills.tar.gz"
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+```
+
+`terraform destroy` in `terraform/bootstrap/` also removes the GitLab provider and role.
 
 ### Test the deployment
 

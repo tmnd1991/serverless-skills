@@ -85,7 +85,7 @@ flowchart LR
 | User | Person | With Entra: logs in to Entra in the browser that the MCP client opens. Needs the app role `ENTRA_REQUIRED_ROLE`. |
 | Microsoft Entra ID | System | Optional. Issues the v2 access tokens and publishes the signing keys (JWKS). The app registrations are created outside Terraform (README § Entra ID). |
 | Maintainer | Person | Builds the artifact, runs Terraform, rotates the token and publishes skills. |
-| Skills repo CI | System | Optional. A pipeline in a separate skills repo that uploads the tarball to S3 (README example uses GitHub Actions). |
+| Skills repo CI | System | Optional. A pipeline in a separate skills repo that uploads the tarball to S3 (README examples use GitHub Actions and GitLab). For GitLab, `terraform/bootstrap/` can create the OIDC provider and the publish role. |
 | Amazon S3 | System | Holds the versioned skills tarball in S3 mode. |
 | Amazon CloudWatch Logs | System | Receives the function logs (14-day retention). |
 

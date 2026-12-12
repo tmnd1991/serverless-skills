@@ -139,3 +139,56 @@ resource "aws_iam_role_policy" "deploy" {
   role   = aws_iam_role.deploy.id
   policy = data.aws_iam_policy_document.deploy.json
 }
+
+# --- GitLab skills publisher (optional) -------------------------------------------
+# Lets a GitLab pipeline upload the skills tarball. Created only when
+# gitlab_project is set.
+
+resource "aws_iam_openid_connect_provider" "gitlab" {
+  count          = var.gitlab_project == null ? 0 : 1
+  url            = "https://gitlab.com"
+  client_id_list = ["sts.amazonaws.com"]
+}
+
+data "aws_iam_policy_document" "gitlab_assume" {
+  count = var.gitlab_project == null ? 0 : 1
+  statement {
+    actions = ["sts:AssumeRoleWithWebIdentity"]
+    principals {
+      type        = "Federated"
+      identifiers = [aws_iam_openid_connect_provider.gitlab[0].arn]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "gitlab.com:aud"
+      values   = ["sts.amazonaws.com"]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "gitlab.com:sub"
+      values   = ["project_path:${var.gitlab_project}:ref_type:branch:ref:main"]
+    }
+  }
+}
+
+resource "aws_iam_role" "gitlab_publish" {
+  count = var.gitlab_project == null ? 0 : 1
+  # A new name replaces the role and changes the ARN that GitLab uses.
+  name               = "gitlab-skills-s3-upload"
+  assume_role_policy = data.aws_iam_policy_document.gitlab_assume[0].json
+}
+
+data "aws_iam_policy_document" "gitlab_publish" {
+  count = var.gitlab_project == null ? 0 : 1
+  statement {
+    actions   = ["s3:PutObject"]
+    resources = ["arn:aws:s3:::${local.skills_bucket}/skills.tar.gz"]
+  }
+}
+
+resource "aws_iam_role_policy" "gitlab_publish" {
+  count  = var.gitlab_project == null ? 0 : 1
+  name   = "skills-upload"
+  role   = aws_iam_role.gitlab_publish[0].id
+  policy = data.aws_iam_policy_document.gitlab_publish[0].json
+}
