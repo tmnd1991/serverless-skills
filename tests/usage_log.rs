@@ -96,7 +96,6 @@ async fn spawn_server() -> String {
         bundle: BundleConfig {
             key: SigningKey::new("k".repeat(32)).unwrap(),
             ttl_secs: NonZeroU64::new(300).unwrap(),
-            skills_root: skills.clone(),
         },
     };
     serve(build_router(load_catalog(&skills).unwrap(), config, None).unwrap()).await

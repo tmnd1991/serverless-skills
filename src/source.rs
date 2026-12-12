@@ -1,4 +1,5 @@
-//! Remote skill sources: a `skills.tar.gz` in S3, streamed and unpacked under `/tmp`.
+//! Remote skill sources: a `skills.tar.gz` in S3, streamed and unpacked into a
+//! directory the caller chooses.
 
 use std::{
     fs,
@@ -6,7 +7,6 @@ use std::{
     io::{self, Read},
     path::{Path, PathBuf},
     pin::Pin,
-    sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
 
@@ -20,14 +20,34 @@ const MIB: u64 = 1024 * 1024;
 /// Boxed `Send` future, so [`SkillSource`] can be used as `dyn`.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
+/// What a fetch found.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Fetched {
+    /// The version the caller already has is current; nothing was unpacked.
+    Unchanged,
+    /// A new version was unpacked into the directory the caller gave.
+    Updated {
+        /// The new version.
+        etag: String,
+        /// Bytes of regular files unpacked.
+        bytes: u64,
+    },
+}
+
 /// Somewhere skills can be fetched from into a local directory.
 pub trait SkillSource: Send + Sync + 'static {
-    /// Directory the skills are installed into (the catalog root).
-    fn root(&self) -> &Path;
+    /// How logs and errors name this source.
+    fn id(&self) -> String;
 
-    /// Install the skills into [`root`](Self::root) unless their version still
-    /// equals `etag`. Returns the new version, or `None` when unchanged.
-    fn fetch(&self, etag: Option<String>) -> BoxFuture<'_, anyhow::Result<Option<String>>>;
+    /// Unpack the skills into `dest`, a directory the caller owns and removes
+    /// again when it does not use it, unless their version still equals
+    /// `etag`. `max_bytes` bounds what may be unpacked.
+    fn fetch(
+        &self,
+        etag: Option<String>,
+        dest: PathBuf,
+        max_bytes: u64,
+    ) -> BoxFuture<'_, anyhow::Result<Fetched>>;
 }
 
 /// `s3://bucket/key` pointing at a gzipped tarball of the skills root.
@@ -35,22 +55,12 @@ pub struct S3Source {
     client: Client,
     bucket: String,
     key: String,
-    root: PathBuf,
-    /// Most bytes of regular files a tarball may unpack to. The catalog holds
-    /// them all in memory, twice during a reload.
-    max_bytes: u64,
 }
 
 impl S3Source {
     /// Parse `uri` and build an S3 client whose calls time out after `timeout`.
-    /// A tarball unpacking to more than `max_bytes` is refused. AWS region and
-    /// credentials come from the standard AWS environment.
-    pub async fn new(
-        uri: &str,
-        root: PathBuf,
-        timeout: Duration,
-        max_bytes: u64,
-    ) -> anyhow::Result<Self> {
+    /// AWS region and credentials come from the standard AWS environment.
+    pub async fn new(uri: &str, timeout: Duration) -> anyhow::Result<Self> {
         let (bucket, key) = uri
             .strip_prefix("s3://")
             .and_then(|rest| rest.split_once('/'))
@@ -66,18 +76,21 @@ impl S3Source {
             client: Client::new(&config),
             bucket: bucket.into(),
             key: key.into(),
-            root,
-            max_bytes,
         })
     }
 }
 
 impl SkillSource for S3Source {
-    fn root(&self) -> &Path {
-        &self.root
+    fn id(&self) -> String {
+        format!("s3://{}/{}", self.bucket, self.key)
     }
 
-    fn fetch(&self, etag: Option<String>) -> BoxFuture<'_, anyhow::Result<Option<String>>> {
+    fn fetch(
+        &self,
+        etag: Option<String>,
+        dest: PathBuf,
+        max_bytes: u64,
+    ) -> BoxFuture<'_, anyhow::Result<Fetched>> {
         Box::pin(async move {
             let resp = self
                 .client
@@ -90,7 +103,7 @@ impl SkillSource for S3Source {
             let resp = match resp {
                 Ok(resp) => resp,
                 Err(e) if e.raw_response().is_some_and(|r| r.status().as_u16() == 304) => {
-                    return Ok(None);
+                    return Ok(Fetched::Unchanged);
                 }
                 Err(e) => {
                     return Err(anyhow::Error::new(e)
@@ -101,33 +114,18 @@ impl SkillSource for S3Source {
                 .e_tag()
                 .context("GetObject returned no ETag")?
                 .to_owned();
-            // Unpack straight from the response stream: no tarball on disk, so
-            // `/tmp` holds at most the old and the new tree.
+            // Unpack straight from the response stream: no tarball on disk.
             let reader = BodyReader {
                 body: resp.body,
                 handle: tokio::runtime::Handle::current(),
                 chunk: Vec::new(),
                 pos: 0,
             };
-            let root = self.root.clone();
-            let max_bytes = self.max_bytes;
-            tokio::task::spawn_blocking(move || install(reader, &root, max_bytes)).await??;
-            Ok(Some(etag))
+            let bytes =
+                tokio::task::spawn_blocking(move || unpack(reader, &dest, max_bytes)).await??;
+            Ok(Fetched::Updated { etag, bytes })
         })
     }
-}
-
-/// A path next to `root`, unique to this process and call.
-fn sibling(root: &Path, kind: &str) -> PathBuf {
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-    root.with_file_name(format!(
-        "{}.{kind}-{}-{}",
-        root.file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("skills"),
-        std::process::id(),
-        SEQ.fetch_add(1, Ordering::Relaxed),
-    ))
 }
 
 /// Blocking [`Read`] over an S3 response body. Only used on a blocking thread.
@@ -157,27 +155,11 @@ impl Read for BodyReader {
     }
 }
 
-/// Unpack a `.tar.gz` into a fresh staging dir, then swap it in for `root`.
-fn install(archive: impl Read, root: &Path, max_bytes: u64) -> anyhow::Result<()> {
-    let staging = sibling(root, "staging");
-    fs::create_dir_all(&staging)?;
-    let swap = unpack(archive, &staging, max_bytes).and_then(|()| {
-        match fs::remove_dir_all(root) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
-            _ => {}
-        }
-        Ok(fs::rename(&staging, root)?)
-    });
-    if swap.is_err() {
-        let _ = fs::remove_dir_all(&staging);
-    }
-    swap
-}
-
 /// Extract regular files and directories only. `unpack_in` already refuses
 /// entries that would land outside `dest` (`..`, absolute paths). Stops before
-/// the file that would take the total past `max_bytes`.
-fn unpack(archive: impl Read, dest: &Path, max_bytes: u64) -> anyhow::Result<()> {
+/// the file that would take the total past `max_bytes`. Returns the total.
+fn unpack(archive: impl Read, dest: &Path, max_bytes: u64) -> anyhow::Result<u64> {
+    fs::create_dir_all(dest)?;
     let mut tar = tar::Archive::new(GzDecoder::new(archive));
     let mut total: u64 = 0;
     for entry in tar.entries()? {
@@ -195,7 +177,7 @@ fn unpack(archive: impl Read, dest: &Path, max_bytes: u64) -> anyhow::Result<()>
             entry.unpack_in(dest)?;
         }
     }
-    Ok(())
+    Ok(total)
 }
 
 #[cfg(test)]
@@ -227,31 +209,24 @@ mod tests {
     }
 
     #[test]
-    fn install_refuses_a_tarball_over_the_limit_and_keeps_the_old_root() {
+    fn unpack_refuses_a_tarball_over_the_limit() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().join("skills");
-        fs::create_dir_all(root.join("old")).unwrap();
         let half = 512 * 1024 + 1;
 
-        let err = install(&archive_of(&[half, half])[..], &root, MIB).unwrap_err();
+        let err = unpack(&archive_of(&[half, half])[..], tmp.path(), MIB).unwrap_err();
 
         assert!(format!("{err:#}").contains("limit of 1 MiB"), "{err:#}");
-        assert!(root.join("old").is_dir(), "old skills replaced");
-        let names: Vec<_> = fs::read_dir(tmp.path())
-            .unwrap()
-            .map(|e| e.unwrap().file_name())
-            .collect();
-        assert_eq!(names, ["skills"], "staging dir left behind");
     }
 
     #[test]
-    fn install_accepts_a_tarball_exactly_at_the_limit() {
+    fn unpack_accepts_a_tarball_exactly_at_the_limit_and_counts_bytes() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().join("skills");
+        let dest = tmp.path().join("new");
 
-        install(&archive_of(&[512 * 1024, 512 * 1024])[..], &root, MIB).unwrap();
+        let bytes = unpack(&archive_of(&[512 * 1024, 512 * 1024])[..], &dest, MIB).unwrap();
 
-        assert!(root.join("skill-1/SKILL.md").is_file());
+        assert_eq!(bytes, MIB);
+        assert!(dest.join("skill-1/SKILL.md").is_file());
     }
 
     fn archive() -> Vec<u8> {
@@ -276,21 +251,14 @@ mod tests {
     }
 
     #[test]
-    fn install_skips_unsafe_entries_and_replaces_root() {
+    fn unpack_skips_unsafe_entries() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("skills");
-        fs::create_dir_all(root.join("stale")).unwrap();
 
-        install(&archive()[..], &root, MIB).unwrap();
+        unpack(&archive()[..], &root, MIB).unwrap();
 
         assert!(root.join("hello/SKILL.md").is_file());
-        assert!(!root.join("stale").exists());
         assert!(!root.join("hello/passwd").exists());
         assert!(!tmp.path().join("escape.md").exists());
-        let names: Vec<_> = fs::read_dir(tmp.path())
-            .unwrap()
-            .map(|e| e.unwrap().file_name())
-            .collect();
-        assert_eq!(names, ["skills"], "staging dir left behind");
     }
 }

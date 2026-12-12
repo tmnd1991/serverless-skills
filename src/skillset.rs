@@ -2,8 +2,8 @@
 //! gives its version, and may narrow which skills of the root belong to it.
 //!
 //! The format is defined by `schemas/skillset.v1.schema.json`; `build.rs`
-//! generates [`manifest`] from it. Name and version are validated but not
-//! used yet.
+//! generates [`manifest`] from it. The name identifies the skill set when
+//! several archives are served; the version is reported by `/version`.
 
 use std::{io, path::Path};
 
@@ -33,13 +33,30 @@ pub(crate) enum Members {
     Matching(SkillFilter),
 }
 
-impl Members {
+/// What `skillset.yaml` says, or the defaults when there is none.
+#[derive(Debug)]
+pub(crate) struct Manifest {
+    /// The skill set's name. `None` without a manifest.
+    pub(crate) name: Option<String>,
+    /// The skill set's version. `None` without a manifest.
+    pub(crate) version: Option<String>,
+    /// Which skills of the root belong to the skill set.
+    pub(crate) members: Members,
+}
+
+impl Manifest {
     /// Read `skillset.yaml` under `root`. A missing file means every skill.
     pub(crate) fn load(root: &Path) -> anyhow::Result<Self> {
         let path = root.join(MANIFEST);
         let text = match std::fs::read_to_string(&path) {
             Ok(text) => text,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::All),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Ok(Self {
+                    name: None,
+                    version: None,
+                    members: Members::All,
+                });
+            }
             Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
         };
         Self::parse(&text).with_context(|| format!("invalid {}", path.display()))
@@ -49,8 +66,8 @@ impl Members {
         // The path names the field, since the generated checks do not.
         let manifest: manifest::SkillsetManifest =
             serde_path_to_error::deserialize(yaml_serde::Deserializer::from_str(text))?;
-        match manifest.skills {
-            None => Ok(Self::All),
+        let members = match manifest.skills {
+            None => Members::All,
             Some(manifest::SkillPatterns(patterns)) => {
                 // The schema's `minItems: 1`, which the generated type does not
                 // check. An empty list would mean every skill, like no list.
@@ -60,11 +77,18 @@ impl Members {
                 );
                 let filter = SkillFilter::from_patterns(patterns.iter().map(String::as_str))
                     .context("invalid pattern in `skills`")?;
-                Ok(Self::Matching(filter))
+                Members::Matching(filter)
             }
-        }
+        };
+        Ok(Self {
+            name: Some(manifest.name.as_str().to_owned()),
+            version: Some(manifest.version.as_str().to_owned()),
+            members,
+        })
     }
+}
 
+impl Members {
     /// Whether the skill called `name` is in the skill set.
     pub(crate) fn allows(&self, name: &str) -> bool {
         match self {
@@ -79,7 +103,7 @@ mod tests {
     use super::*;
 
     fn parse(text: &str) -> anyhow::Result<Members> {
-        Members::parse(text)
+        Manifest::parse(text).map(|m| m.members)
     }
 
     fn error(text: &str) -> String {
@@ -116,14 +140,16 @@ mod tests {
     #[test]
     fn missing_manifest_means_every_skill() {
         let tmp = tempfile::tempdir().unwrap();
-        assert!(matches!(Members::load(tmp.path()).unwrap(), Members::All));
+        let manifest = Manifest::load(tmp.path()).unwrap();
+        assert!(matches!(manifest.members, Members::All));
+        assert_eq!(manifest.name, None);
     }
 
     #[test]
     fn load_names_the_file_on_error() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join(MANIFEST), "manifestVersion: 2\n").unwrap();
-        let err = format!("{:#}", Members::load(tmp.path()).unwrap_err());
+        let err = format!("{:#}", Manifest::load(tmp.path()).unwrap_err());
         assert!(err.contains("skillset.yaml"), "{err}");
     }
 
@@ -146,6 +172,13 @@ mod tests {
         assert!(err.contains("name: doesn't match pattern"), "{err}");
         let err = error("manifestVersion: 1\nname: s\nversion: ''\n");
         assert!(err.contains("version: doesn't match pattern"), "{err}");
+    }
+
+    #[test]
+    fn manifest_reports_name_and_version() {
+        let m = Manifest::parse("manifestVersion: 1\nname: backend\nversion: 1.10\n").unwrap();
+        assert_eq!(m.name.as_deref(), Some("backend"));
+        assert_eq!(m.version.as_deref(), Some("1.10"));
     }
 
     #[test]

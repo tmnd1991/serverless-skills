@@ -4,8 +4,9 @@ use std::{num::NonZeroU64, path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::Context;
 use skills_server::{
-    AllowedHosts, AppConfig, Auth, BearerToken, BundleConfig, EntraConfig, RefreshConfig,
-    Refresher, S3Source, SigningKey, SkillSource, build_router, load_catalog,
+    AllowedHosts, AppConfig, ArchiveConfig, Auth, BearerToken, BundleConfig, EntraConfig,
+    RefreshConfig, Refresher, S3Source, SigningKey, SkillSource, build_router, load_catalog,
+    load_catalogs,
 };
 use tracing_subscriber::EnvFilter;
 
@@ -22,50 +23,56 @@ async fn main() -> anyhow::Result<()> {
 
     let auth = auth_from_env(env_nonempty)?;
     let allowed_hosts = AllowedHosts::parse(std::env::var("MCP_ALLOWED_HOSTS").ok().as_deref());
-    let s3_uri = env_nonempty("SKILLS_S3_URI");
-    // Where the catalog is loaded from; the bundle route reads the files here.
-    let skills_root = match s3_uri {
-        Some(_) => PathBuf::from(S3_SKILLS_DIR),
-        None => PathBuf::from(env_nonempty("SKILLS_DIR").unwrap_or_else(|| "./skills".into())),
-    };
-    let bundle = bundle_from_env(env_nonempty, skills_root.clone())?;
+    let bundle = bundle_from_env(env_nonempty)?;
 
     // Loaded once, outside the per-request factory: warm invocations reuse it.
-    let (skills, refresher) = match s3_uri {
-        Some(uri) => {
+    let (skills, refresher) = match archives_from_env(env_nonempty)? {
+        Archives::S3 { uris, multi } => {
             let fetch_timeout =
                 Duration::from_secs(env_u64(env_nonempty, "SKILLS_FETCH_TIMEOUT_SECS", 5)?);
             let refresh_secs = env_u64(env_nonempty, "SKILLS_REFRESH_SECS", 60)?;
             let refresh_wait =
                 Duration::from_millis(env_u64(env_nonempty, "SKILLS_REFRESH_WAIT_MS", 300)?);
             let max_bytes = max_skills_bytes(env_nonempty)?;
-            let source = S3Source::new(&uri, skills_root.clone(), fetch_timeout, max_bytes).await?;
-            let etag = source
-                .fetch(None)
-                .await
-                .with_context(|| format!("fetching skills from {uri}"))?;
-            let skills = load_catalog(source.root())?;
-            tracing::info!(skills = skills.skill_count(), %uri, ?etag, "skills catalog loaded");
+            let mut sources: Vec<Arc<dyn SkillSource>> = Vec::with_capacity(uris.len());
+            for uri in &uris {
+                sources.push(Arc::new(S3Source::new(uri, fetch_timeout).await?));
+            }
+            let (skills, refresher) = Refresher::start(
+                sources,
+                ArchiveConfig {
+                    work_root: PathBuf::from(S3_SKILLS_DIR),
+                    max_bytes,
+                    multi,
+                },
+                RefreshConfig {
+                    interval: Duration::from_secs(refresh_secs),
+                    wait: refresh_wait,
+                    task_timeout: fetch_timeout.saturating_mul(2),
+                },
+            )
+            .await
+            .context("loading skills from S3")?;
+            tracing::info!(
+                skills = skills.skill_count(),
+                archives = uris.len(),
+                "skills catalog loaded"
+            );
             // SKILLS_REFRESH_SECS=0 means cold start only: no refresher.
-            let refresher = match refresh_secs {
-                0 => None,
-                secs => Some(Refresher::new(
-                    skills.clone(),
-                    Arc::new(source),
-                    etag,
-                    RefreshConfig {
-                        interval: Duration::from_secs(secs),
-                        wait: refresh_wait,
-                        task_timeout: fetch_timeout.saturating_mul(2),
-                    },
-                )),
-            };
-            (skills, refresher)
+            (skills, (refresh_secs > 0).then_some(refresher))
         }
-        None => {
-            let skills = load_catalog(&skills_root)
-                .with_context(|| format!("loading skills from {}", skills_root.display()))?;
-            tracing::info!(skills = skills.skill_count(), dir = %skills_root.display(), "skills catalog loaded");
+        Archives::Dirs { dirs, multi } => {
+            let skills = if multi {
+                load_catalogs(&dirs)
+            } else {
+                load_catalog(&dirs[0])
+            }
+            .context("loading skills from the skills directories")?;
+            tracing::info!(
+                skills = skills.skill_count(),
+                archives = dirs.len(),
+                "skills catalog loaded"
+            );
             (skills, None)
         }
     };
@@ -94,7 +101,7 @@ async fn main() -> anyhow::Result<()> {
 const S3_SKILLS_DIR: &str = "/tmp/skills";
 const DEFAULT_BUNDLE_URL_TTL_SECS: u64 = 300;
 
-/// Most bytes a skills tarball may unpack to, from `SKILLS_MAX_MB`. Unset, it
+/// Most bytes all the skills tarballs together may unpack to, from `SKILLS_MAX_MB`. Unset, it
 /// is 30% of `AWS_LAMBDA_FUNCTION_MEMORY_SIZE`: a reload holds two catalogs of
 /// about 1.0 to 1.3 times the file bytes each, plus about 40 MB for the
 /// server and the Lambda Web Adapter. Outside Lambda, with neither variable
@@ -111,19 +118,86 @@ fn max_skills_bytes(var: impl Fn(&str) -> Option<String>) -> anyhow::Result<u64>
 
 /// Build [`BundleConfig`] from `BUNDLE_SIGNING_KEY` (required) and
 /// `BUNDLE_URL_TTL_SECS`, read via `var`.
-fn bundle_from_env(
-    var: impl Fn(&str) -> Option<String>,
-    skills_root: PathBuf,
-) -> anyhow::Result<BundleConfig> {
+fn bundle_from_env(var: impl Fn(&str) -> Option<String>) -> anyhow::Result<BundleConfig> {
     let key = var("BUNDLE_SIGNING_KEY").context("BUNDLE_SIGNING_KEY must be set")?;
     let key = SigningKey::new(key).context("BUNDLE_SIGNING_KEY is invalid")?;
     let ttl_secs = env_u64(var, "BUNDLE_URL_TTL_SECS", DEFAULT_BUNDLE_URL_TTL_SECS)?;
     let ttl_secs = NonZeroU64::new(ttl_secs).context("BUNDLE_URL_TTL_SECS must be above 0")?;
-    Ok(BundleConfig {
-        key,
-        ttl_secs,
-        skills_root,
-    })
+    Ok(BundleConfig { key, ttl_secs })
+}
+
+/// Most archives one server may serve: bounds the fan-out of a cold start.
+const MAX_ARCHIVES: usize = 16;
+
+/// Where the skills come from.
+#[derive(Debug, PartialEq, Eq)]
+enum Archives {
+    /// Tarballs in S3. `multi` when `SKILLS_S3_URIS` named them.
+    S3 { uris: Vec<String>, multi: bool },
+    /// Directories. `multi` when `SKILLS_DIRS` named them.
+    Dirs { dirs: Vec<PathBuf>, multi: bool },
+}
+
+/// Read `SKILLS_S3_URI` / `SKILLS_S3_URIS`, else `SKILLS_DIR` / `SKILLS_DIRS`.
+/// The singular variable is one archive that needs no manifest; the plural one
+/// is a list in which every archive needs a manifest that names it.
+fn archives_from_env(var: impl Fn(&str) -> Option<String>) -> anyhow::Result<Archives> {
+    for (one, many) in [
+        ("SKILLS_S3_URI", "SKILLS_S3_URIS"),
+        ("SKILLS_DIR", "SKILLS_DIRS"),
+    ] {
+        anyhow::ensure!(
+            var(one).is_none() || var(many).is_none(),
+            "set only one of {one} and {many}"
+        );
+    }
+    if let Some(uri) = var("SKILLS_S3_URI") {
+        return Ok(Archives::S3 {
+            uris: vec![uri],
+            multi: false,
+        });
+    }
+    if let Some(list) = var("SKILLS_S3_URIS") {
+        return Ok(Archives::S3 {
+            uris: parse_list("SKILLS_S3_URIS", &list)?,
+            multi: true,
+        });
+    }
+    match (var("SKILLS_DIR"), var("SKILLS_DIRS")) {
+        (_, Some(list)) => Ok(Archives::Dirs {
+            dirs: parse_list("SKILLS_DIRS", &list)?
+                .into_iter()
+                .map(PathBuf::from)
+                .collect(),
+            multi: true,
+        }),
+        (dir, None) => Ok(Archives::Dirs {
+            dirs: vec![PathBuf::from(dir.unwrap_or_else(|| "./skills".into()))],
+            multi: false,
+        }),
+    }
+}
+
+/// A comma-separated list with no empty entry, no duplicate and at most
+/// [`MAX_ARCHIVES`] entries.
+fn parse_list(name: &str, value: &str) -> anyhow::Result<Vec<String>> {
+    let entries: Vec<String> = value.split(',').map(|e| e.trim().to_owned()).collect();
+    anyhow::ensure!(
+        entries.iter().all(|e| !e.is_empty()),
+        "{name} has an empty entry: {value:?}"
+    );
+    anyhow::ensure!(
+        entries.len() <= MAX_ARCHIVES,
+        "{name} lists {} archives, the most is {MAX_ARCHIVES}",
+        entries.len()
+    );
+    for (i, entry) in entries.iter().enumerate() {
+        anyhow::ensure!(
+            !entries[..i].contains(entry),
+            "{name} lists {entry:?} twice"
+        );
+    }
+    Ok(entries)
 }
 
 const LOGIN_URL: &str = "https://login.microsoftonline.com";
@@ -272,7 +346,7 @@ mod tests {
     const KEY: &str = "0123456789abcdef0123456789abcdef";
 
     fn bundle(vars: &[(&str, &str)]) -> anyhow::Result<BundleConfig> {
-        bundle_from_env(env(vars), PathBuf::from("skills"))
+        bundle_from_env(env(vars))
     }
 
     #[test]
@@ -351,5 +425,73 @@ mod tests {
             auth_from_env(env(&vars)).unwrap(),
             Auth::Both { .. }
         ));
+    }
+
+    fn archives(vars: &[(&str, &str)]) -> anyhow::Result<Archives> {
+        archives_from_env(env(vars))
+    }
+
+    #[test]
+    fn one_s3_uri_is_a_single_archive() {
+        assert_eq!(
+            archives(&[("SKILLS_S3_URI", "s3://b/k.tgz")]).unwrap(),
+            Archives::S3 {
+                uris: vec!["s3://b/k.tgz".into()],
+                multi: false
+            }
+        );
+    }
+
+    #[test]
+    fn s3_uris_are_a_list_in_multi_mode() {
+        assert_eq!(
+            archives(&[("SKILLS_S3_URIS", "s3://b/a.tgz, s3://b/b.tgz")]).unwrap(),
+            Archives::S3 {
+                uris: vec!["s3://b/a.tgz".into(), "s3://b/b.tgz".into()],
+                multi: true
+            }
+        );
+    }
+
+    #[test]
+    fn s3_wins_over_directories_and_directories_default_to_skills() {
+        let both = [("SKILLS_S3_URI", "s3://b/k"), ("SKILLS_DIR", "x")];
+        assert!(matches!(archives(&both).unwrap(), Archives::S3 { .. }));
+        assert_eq!(
+            archives(&[]).unwrap(),
+            Archives::Dirs {
+                dirs: vec![PathBuf::from("./skills")],
+                multi: false
+            }
+        );
+        assert_eq!(
+            archives(&[("SKILLS_DIRS", "a,b")]).unwrap(),
+            Archives::Dirs {
+                dirs: vec![PathBuf::from("a"), PathBuf::from("b")],
+                multi: true
+            }
+        );
+    }
+
+    #[test]
+    fn singular_and_plural_variables_exclude_each_other() {
+        for (one, many) in [
+            ("SKILLS_S3_URI", "SKILLS_S3_URIS"),
+            ("SKILLS_DIR", "SKILLS_DIRS"),
+        ] {
+            let err = format!("{:#}", archives(&[(one, "x"), (many, "y")]).unwrap_err());
+            assert_eq!(err, format!("set only one of {one} and {many}"));
+        }
+    }
+
+    #[test]
+    fn archive_lists_refuse_empty_entries_duplicates_and_too_many() {
+        let err = |list: &str| format!("{:#}", parse_list("V", list).unwrap_err());
+        assert!(err("a,,b").contains("empty entry"));
+        assert!(err("a,").contains("empty entry"));
+        assert!(err("a, b ,a").contains("\"a\" twice"));
+        let many: Vec<String> = (0..17).map(|i| format!("s3://b/{i}")).collect();
+        assert!(err(&many.join(",")).contains("the most is 16"));
+        assert_eq!(parse_list("V", "a , b").unwrap(), ["a", "b"]);
     }
 }

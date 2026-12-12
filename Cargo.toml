@@ -29,6 +29,8 @@ aws-sdk-s3 = { version = "1.162.0", default-features = false, features = ["defau
 flate2 = "1.1.11"
 tar = { version = "0.4.46", default-features = false }
 globset = "0.4.22"
+unicode-normalization = "0.1"
+percent-encoding = "2"
 yaml_serde = "0.10.7"
 # Needed by the code build.rs generates from schemas/skillset.v1.schema.json.
 regress = "0.12"
