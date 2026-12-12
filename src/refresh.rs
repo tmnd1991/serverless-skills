@@ -276,13 +276,15 @@ async fn fetch_all(
             .max_bytes
             .saturating_sub(total.saturating_sub(current.map_or(0, |s| s.bytes)));
         let dest = generation_dir(&archives.work_root, slot);
+        // Before the fetch, so a fetch that is cut off still leaves nothing behind.
+        let guard = DirGuard(dest.clone());
         let source = source.clone();
         tasks.spawn(async move {
-            let outcome = source.fetch(etag, dest.clone(), budget).await;
+            let outcome = source.fetch(etag, dest, budget).await;
             Fetch {
                 slot,
                 id: source.id(),
-                guard: DirGuard(dest),
+                guard,
                 outcome,
             }
         });
@@ -465,6 +467,7 @@ mod tests {
         id: String,
         version: Mutex<Version>,
         fail: AtomicBool,
+        hang: AtomicBool,
         delay_ms: AtomicU64,
         etags_seen: Mutex<Vec<Option<String>>>,
     }
@@ -485,6 +488,7 @@ mod tests {
                     filter: None,
                 }),
                 fail: AtomicBool::new(false),
+                hang: AtomicBool::new(false),
                 delay_ms: AtomicU64::new(0),
                 etags_seen: Mutex::new(Vec::new()),
             })
@@ -536,6 +540,12 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(self.delay_ms.load(Ordering::SeqCst)))
                     .await;
                 anyhow::ensure!(!self.fail.load(Ordering::SeqCst), "boom");
+                if self.hang.load(Ordering::SeqCst) {
+                    // A fetch that is cut off half way through unpacking.
+                    fs::create_dir_all(&dest).unwrap();
+                    fs::write(dest.join("partial"), b"x").unwrap();
+                    std::future::pending::<()>().await;
+                }
                 let v = self.version.lock().unwrap().clone();
                 if etag.as_deref() == Some(v.etag) {
                     return Ok(Fetched::Unchanged);
@@ -702,6 +712,38 @@ mod tests {
         refresher.maybe_refresh().await; // joins the in-flight task
         assert_eq!(names(&catalog), ["new"]);
         assert_eq!(source.fetches(), 2, "one cold start, one refresh");
+    }
+
+    #[tokio::test]
+    async fn a_refresh_that_times_out_leaves_no_directory_behind() {
+        let source = FakeSource::new("s", "v1", "", &["old"]);
+        let tmp = tempfile::tempdir().unwrap();
+        let work = tmp.path().join("skills");
+        let (_catalog, refresher) = Refresher::start(
+            vec![source.clone()],
+            ArchiveConfig {
+                work_root: work.clone(),
+                max_bytes: u64::MAX,
+                multi: false,
+            },
+            RefreshConfig {
+                interval: DUE,
+                wait: Duration::from_millis(300),
+                task_timeout: Duration::from_millis(100),
+            },
+        )
+        .await
+        .unwrap();
+        source.hang.store(true, Ordering::SeqCst);
+        source.publish("v2", &["new"]);
+        tokio::time::sleep(DUE * 3).await;
+        refresher.maybe_refresh().await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(
+            fs::read_dir(&work).unwrap().count(),
+            1,
+            "partial directory left"
+        );
     }
 
     #[tokio::test]

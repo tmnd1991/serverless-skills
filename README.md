@@ -346,7 +346,12 @@ needs a `skillset.yaml`, because the manifest `name` is what tells the sets apar
 
 ```bash
 terraform -chdir=terraform apply -var skills_source=s3 -var 'skills_keys=["backend.tar.gz","ops.tar.gz"]'
+terraform -chdir=terraform output -json skills_s3_uris   # one upload target per skill set
+tar -czf - -C backend-skills . | aws s3 cp - s3://<bucket>/backend.tar.gz
 ```
+
+With `SKILLS_REFRESH_SECS=0` no archive is retried, so the function refuses to start if any
+archive is pending.
 
 The rules, checked at cold start and on every refresh:
 

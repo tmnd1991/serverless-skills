@@ -93,8 +93,8 @@ impl ServerHandler for SkillServer {
         _req: Option<PaginatedRequestParams>,
         ctx: RequestContext<RoleServer>,
     ) -> Result<ListSkillsResult, ErrorData> {
-        let visible = self.visible(&ctx)?;
-        let mut skills = visible.skills.clone();
+        let mut visible = self.visible(&ctx)?;
+        let mut skills = std::mem::take(&mut visible.skills);
         skills
             .iter_mut()
             .for_each(|s| self.fix_manifest(&visible, s));

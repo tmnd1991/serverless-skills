@@ -58,7 +58,13 @@ async fn main() -> anyhow::Result<()> {
                 archives = uris.len(),
                 "skills catalog loaded"
             );
-            // SKILLS_REFRESH_SECS=0 means cold start only: no refresher.
+            // SKILLS_REFRESH_SECS=0 means cold start only: no refresher. An archive
+            // that is pending now would stay missing for the life of the container.
+            anyhow::ensure!(
+                refresh_secs > 0 || skills.pending_count() == 0,
+                "{} skill archive(s) could not be fetched and SKILLS_REFRESH_SECS=0 never retries them",
+                skills.pending_count()
+            );
             (skills, (refresh_secs > 0).then_some(refresher))
         }
         Archives::Dirs { dirs, multi } => {
