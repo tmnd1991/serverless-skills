@@ -73,7 +73,10 @@ impl RequestFilter {
         let mut skillsets = Vec::new();
         let mut patterns = Vec::new();
         for token in spec.split(',').map(str::trim).filter(|t| !t.is_empty()) {
-            if token.starts_with("!@") {
+            if token
+                .strip_prefix('!')
+                .is_some_and(|rest| rest.trim_start().starts_with('@'))
+            {
                 return Err(format!(
                     "{token:?}: a skillset cannot be excluded; leave it out of the @ list"
                 ));
@@ -86,7 +89,7 @@ impl RequestFilter {
                     }
                     if !is_selectable(name) {
                         return Err(format!(
-                            "{token:?}: a skillset is selected by its exact name, not a pattern"
+                            "{token:?}: a skillset is selected by its exact name, which has no whitespace or any of , ! @ * ? [ ] {{ }} \\"
                         ));
                     }
                     skillsets.push(name.to_owned());
@@ -246,7 +249,11 @@ fn select(snapshot: &Snapshot, names: &[String]) -> Result<Vec<bool>, ErrorData>
             return Err(ErrorData::invalid_params(
                 format!(
                     "unknown skillset {name:?}; loaded: {}{not_yet}",
-                    loaded.join(", ")
+                    if loaded.is_empty() {
+                        "none with a name".to_owned()
+                    } else {
+                        loaded.join(", ")
+                    }
                 ),
                 None,
             ));
@@ -294,7 +301,9 @@ mod tests {
 
     #[test]
     fn skillset_selectors_are_exact_names_only() {
-        for bad in ["@", "@ ", "@back*", "@a?b", "@{a,b}", "@[a]", "!@a", "@@a"] {
+        for bad in [
+            "@", "@ ", "@back*", "@a?b", "@{a,b}", "@[a]", "!@a", "! @a", "@@a",
+        ] {
             assert!(RequestFilter::parse(bad).is_err(), "{bad} was accepted");
         }
     }

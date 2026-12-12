@@ -414,3 +414,33 @@ async fn a_bundle_is_built_from_the_directory_of_the_skillset_that_serves_it() {
     let paths: Vec<String> = unpack(&body).into_iter().map(|e| e.path).collect();
     assert_eq!(paths, ["skills/single/SKILL.md"]);
 }
+
+#[tokio::test]
+async fn a_nested_skill_hidden_by_the_manifest_is_left_out_of_the_bundle() {
+    let dir = tempfile::tempdir().unwrap();
+    copy_dir(&fixtures().join("scripted"), &dir.path().join("scripted"));
+    let nested = dir.path().join("scripted").join("inner");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::write(
+        nested.join("SKILL.md"),
+        "---\nname: inner\ndescription: hidden\n---\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("skillset.yaml"),
+        "manifestVersion: 1\nname: one\nversion: 1\nskills: ['!inner']\n",
+    )
+    .unwrap();
+    let base = spawn_with(load_catalog(dir.path()).unwrap(), None).await;
+
+    let exp = unix_now() + 60;
+    let sig = sign("scripted", exp);
+    let url = format!("{base}/bundle/scripted?exp={exp}&sig={sig}");
+    let body = reqwest::get(&url).await.unwrap().bytes().await.unwrap();
+    let paths: Vec<String> = unpack(&body).into_iter().map(|e| e.path).collect();
+    assert!(
+        paths.contains(&"skills/scripted/scripts/run.sh".to_owned()),
+        "{paths:?}"
+    );
+    assert!(paths.iter().all(|p| !p.contains("inner")), "{paths:?}");
+}

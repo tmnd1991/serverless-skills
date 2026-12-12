@@ -28,20 +28,23 @@ Client ──HTTPS──▶ Function URL (auth NONE, BUFFERED)
 
 | Path | What |
 |---|---|
-| `src/lib.rs` | `SkillServer` (MCP handler), `Refresher` (S3 refresh), `build_router` (routes and middleware) |
-| `src/filter.rs` | `SkillFilter`: the `?skills=` filter that narrows which skills a request sees |
+| `src/lib.rs` | `SkillServer` (MCP handler), `build_router` (routes, middleware, `/version`) |
+| `src/refresh.rs` | `Refresher`: loads the archives at cold start and keeps them current; pending archives |
+| `src/validate.rs` | The rules for serving several archives together: no shared skill, unique names, size |
+| `src/keys.rs` | `NameKey`: names compared after NFKC and lowercasing; which skill set names `@name` can select |
+| `src/filter.rs` | `?skills=` (`@skillset` and patterns) and `Visible`: which skills and files a request sees |
 | `src/skillset.rs` | Parses the optional `skillset.yaml` that names, versions and narrows the skill set |
 | `schemas/skillset.v1.schema.json` | JSON Schema of `skillset.yaml`, the source of truth for its format |
 | `build.rs` | Generates the Rust types of `skillset.yaml` from its JSON Schema with typify |
-| `src/catalog.rs` | `Catalog`: the skills of the root and the skill set, loaded and reloaded together |
+| `src/catalog.rs` | `Skillset` (one loaded archive), `Snapshot` (all of them) and `Catalog`, which swaps snapshots whole |
 | `src/auth.rs` | `BearerToken` (redacted in logs), `Auth` (static, Entra or both) and the `require_auth` middleware on `/mcp` |
 | `src/entra.rs` | `EntraConfig` and Entra ID access-token validation against keys fetched lazily from the JWKS URL |
 | `src/oauth.rs` | OAuth discovery metadata and the stateless authorize/token pass-through to Entra |
 | `src/bundle.rs` | Signed `/bundle/{name}` URLs, the skill `tar.gz`, and the text that points the agent to them |
 | `src/http.rs` | `base_url`: the public URL of the server, from the request headers |
-| `src/source.rs` | `S3Source`: streams `skills.tar.gz` and unpacks it safely under `/tmp` |
+| `src/source.rs` | `SkillSource` and `S3Source`: streams a skills tarball and unpacks it safely into a given directory |
 | `src/main.rs` | Reads env vars, loads the catalog once, serves on `0.0.0.0:$PORT` |
-| `tests/http.rs` | Integration test: random port, checks auth (static and Entra against a fake Entra server), `skills/list` and `resources/read` |
+| `tests/http.rs` | Integration test: random port, checks auth (static and Entra against a fake Entra server), `skills/list`, `resources/read`, several skill sets, `@skillset` and `/version` |
 | `tests/bundle.rs` | Integration test of the signed bundle download and the `SKILL.md` block |
 | `tests/usage_log.rs` | Integration test of the `skill used` log line, in its own binary so no other test hits the callsite |
 | `tests/fixtures/skills/` | Test-only skills, with and without extra files |
@@ -231,7 +234,8 @@ How updates reach the function:
   that escape the root are skipped.
 - **Size limit:** a tarball whose files add up to more than `SKILLS_MAX_MB` is refused. On a warm
   instance the old skills keep serving and the refusal is logged as `skills refresh failed`. At
-  cold start the function does not start. See [Skill set size](#skill-set-size).
+  cold start with one tarball the function does not start. With several, the tarball is left
+  pending, like one that cannot be fetched. See [Skill set size](#skill-set-size).
 - **Rollback:** restore a previous version of the object in S3. The bucket keeps versions.
 
 #### Skill set size
@@ -357,7 +361,7 @@ The rules, checked at cold start and on every refresh:
 
 - **No skill in two archives.** After each manifest has filtered its archive, a skill name may
   be served by one archive only. A skill may stay in a tarball if its manifest filters it out
-  (`"!git-commit"`). Names are compared after Unicode NFKC and case folding, so `Git-Commit` and
+  (`"!git-commit"`). Names are compared after Unicode NFKC and lowercasing, so `Git-Commit` and
   `git-commit` collide: bundles unpack to `.tmp-skills/skills/<name>`, which may be
   case-insensitive. A skill directory inside the directory of another archive's skill is refused
   too. Two skills with the same name inside one archive are refused in every mode.
@@ -365,18 +369,19 @@ The rules, checked at cold start and on every refresh:
   any of `, ! @ * ? [ ] { } \`, so clients can select them exactly.
 - **A skill set must have at least one skill** after its manifest has filtered it.
 - **`SKILLS_MAX_MB` is a total** over all tarballs. Raise `memory_size` when you add archives.
-- The error lists every problem, sorted, up to 20. It names both archives and says which
-  `skillset.yaml` line to add, for example
+- The error lists every problem, sorted, up to 20, and names the archives. For a skill served
+  twice it also gives the `skillset.yaml` line that fixes it, for example
   `skill "git-commit" is in more than one skillset: skillset "backend" (s3://acme/backend.tar.gz), skillset "ops" (s3://acme/ops.tar.gz). Filter it out of all but one with "!git-commit" in skillset.yaml`.
 
 What happens when:
 
-- **Cold start:** all archives are fetched in parallel. An archive that cannot be fetched (key
-  missing, S3 error, timeout) is left **pending**. The function starts with the others and
-  retries the pending one at each refresh. If no archive can be fetched, the function does not
-  start, as with one archive. An archive that is fetched but invalid (bad tarball, bad or
-  missing manifest, no skills, duplicate inside it, over the size limit) or archives that
-  overlap stop the start.
+- **Cold start:** all archives are fetched and loaded in parallel. An archive that cannot be
+  fetched or unpacked (key missing, S3 error, timeout, corrupt tarball, over its share of the
+  size limit) is left **pending**. The function starts with the others and retries the pending
+  one at each refresh. If no archive can be fetched, the function does not start, as with one
+  archive. An archive that unpacks but is invalid (bad or missing manifest, no skills, a
+  duplicate inside it), archives that overlap, or archives over the size limit together stop
+  the start.
 - **Refresh:** each archive is checked with its own `ETag`. New versions of served archives
   apply together, and only if the result is valid. If not, nothing changes and the old skills
   keep serving. A pending archive that appears is added if it fits with what is served. If

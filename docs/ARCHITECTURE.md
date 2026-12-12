@@ -160,7 +160,7 @@ Lambda runs.
 | `src/validate.rs` | The rules for serving several archives: unique and selectable skill set names, no skill name in two archives, no skill root nested across archives, total size. Also the in-archive duplicate check. Reports every problem, sorted, up to 20. | Pure checks over loaded skill sets. |
 | `src/refresh.rs` | `Refresher`: cold start (`start`) and request-driven refresh. Fetches all archives in parallel, builds the next snapshot, validates it, swaps it in. Pending archives, rejected versions, per-archive ETags. `RefreshConfig`, `ArchiveConfig`. | Uses `SkillSource` only. Takes the ETag from the loaded skill set, so a rejected version is never recorded. |
 | `src/source.rs` | `SkillSource` trait (`id`, `fetch(etag, dest, max_bytes)`), `Fetched` and `S3Source`. Unpacks the S3 response stream safely into the directory it is given (no tarball on disk). Refuses a tarball whose regular files exceed the byte budget. | Extension point for new skill sources. Knows nothing about MCP, skill sets or where the directory lives. |
-| `tests/http.rs` | Starts the real router on a random port. Checks open routes, static and Entra auth against a fake Entra server (JWKS and token endpoint), the OAuth routes, `skills/list`, `resources/read`, the filter and the skill set manifest. Signs tokens with the test-only keys in `tests/fixtures/entra/`. | Uses the public library API only. |
+| `tests/http.rs` | Starts the real router on a random port. Checks open routes, static and Entra auth against a fake Entra server (JWKS and token endpoint), the OAuth routes, `skills/list`, `resources/read`, the filter, the skill set manifest, several skill sets with `@skillset`, and `/version` with a pending archive. Signs tokens with the test-only keys in `tests/fixtures/entra/`. | Uses the public library API only. |
 
 Middleware order on `/mcp`: `require_auth` runs first, then `refresh` (S3 mode with `SKILLS_REFRESH_SECS` > 0), then
 the rmcp `StreamableHttpService`. Requests that fail auth (`401`, `403`, `503`) never trigger S3 calls. Both
@@ -316,8 +316,9 @@ flowchart TB
 
 - Logs: JSON on stdout via `tracing`, filter `RUST_LOG` (default `info,rmcp=warn`), into a
   CloudWatch log group with 14-day retention.
-- Key events: catalog loaded (count, source, ETag), `starting` (allowed hosts, git SHA),
-  `skills reloaded`, `skills refresh failed`, `skills refresh timed out`, `jwks fetch failed`,
+- Key events: `skills catalog loaded` (skill and archive count), `skills loaded` and
+  `skills reloaded` (per skill set: name, version, ETag, skills), `skill archive not loaded yet`,
+  `starting` (allowed hosts, git SHA), `skills refresh failed`, `skills refresh timed out`, `jwks fetch failed`,
   `token request forwarded` (status only), `token endpoint unreachable`.
 - Version: `GET /version` returns the git SHA of the build (`-dirty` suffix for uncommitted
   builds). The MCP server info version is `<crate version>+<sha>`.
@@ -338,8 +339,8 @@ flowchart TB
   listens and the request gets a 5xx. This is accepted. Lambda keeps no failed init, so the next
   request runs a fresh cold start, and the first one after a tarball is published (or S3 is
   reachable again) serves it. There is no bundled fallback. With several tarballs, one that
-  cannot be fetched is left pending and the others are served; a tarball that is fetched but
-  invalid, or an overlap, fails the start.
+  cannot be fetched or unpacked is left pending and the others are served; one that unpacks
+  but is invalid, an overlap, or a total over `SKILLS_MAX_MB` fails the start.
 - Skills rollback: restore an older S3 object version (S3 mode), or redeploy an older build
   (bundled mode).
 
