@@ -313,8 +313,17 @@ async fn skillset_manifest_hides_other_skills_and_query_narrows_it() {
         ["aws-lambda", "git-commit"]
     );
     assert_eq!(
-        names(&call(&base, "?skills=git-*,hello", "skills/list", json!({})).await),
+        names(&call(&base, "?skills=git-*,hel*", "skills/list", json!({})).await),
         ["git-commit"]
+    );
+    // `hello` is outside the manifest, so a request cannot add it.
+    let hidden = call(&base, "?skills=git-*,hello", "skills/list", json!({})).await;
+    assert!(
+        hidden["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("no skill named \"hello\""),
+        "{hidden}"
     );
 
     let listed = call(&base, "", "resources/list", json!({})).await;
@@ -387,7 +396,20 @@ async fn several_skillsets_are_served_together_and_selected_by_name() {
         skill_names(&list("?skills=@one,@two,!aws").await),
         ["git", "hello"]
     );
-    assert_eq!(skill_names(&list("?skills=@one,g*").await), ["git"]);
+    // Tokens add: a skill set plus a skill of the other one; `!` subtracts last.
+    assert_eq!(
+        skill_names(&list("?skills=@one,hello").await),
+        ["aws", "git", "hello"]
+    );
+    assert_eq!(skill_names(&list("?skills=!@one").await), ["hello"]);
+    let typo = list("?skills=@one,helo").await;
+    assert!(
+        typo["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("no skill named \"helo\""),
+        "{typo}"
+    );
 
     let unknown = list("?skills=@nope").await;
     let message = unknown["error"]["message"].as_str().unwrap();
