@@ -1,6 +1,9 @@
 //! `GET /bundle/{name}`, the block appended to `SKILL.md` and the `bundle://<name>`
 //! resource it points to, whose signed link downloads the skill without a bearer token.
 
+mod common;
+use common::copy_dir;
+
 use std::{
     io::Read,
     num::NonZeroU64,
@@ -265,19 +268,6 @@ struct CountingSource {
     calls: AtomicUsize,
 }
 
-fn copy_dir(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for entry in std::fs::read_dir(from).unwrap() {
-        let entry = entry.unwrap();
-        let target = to.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() {
-            copy_dir(&entry.path(), &target);
-        } else {
-            std::fs::copy(entry.path(), target).unwrap();
-        }
-    }
-}
-
 impl SkillSource for CountingSource {
     fn id(&self) -> String {
         "counting".into()
@@ -320,6 +310,7 @@ async fn bundle_route_needs_no_token_and_does_not_refresh() {
             interval: Duration::ZERO,
             wait: Duration::from_millis(100),
             task_timeout: Duration::from_secs(1),
+            start_timeout: Duration::from_secs(1),
         },
     )
     .await
@@ -443,4 +434,70 @@ async fn a_nested_skill_hidden_by_the_manifest_is_left_out_of_the_bundle() {
         "{paths:?}"
     );
     assert!(paths.iter().all(|p| !p.contains("inner")), "{paths:?}");
+}
+
+#[tokio::test]
+async fn a_skill_lists_only_the_files_a_client_can_read() {
+    let dir = tempfile::tempdir().unwrap();
+    copy_dir(&fixtures().join("scripted"), &dir.path().join("scripted"));
+    let nested = dir.path().join("scripted").join("inner");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::write(
+        nested.join("SKILL.md"),
+        "---\nname: inner\ndescription: nested\n---\n",
+    )
+    .unwrap();
+    let base = spawn_with(load_catalog(dir.path()).unwrap(), None).await;
+
+    let uri = "skill://scripted/SKILL.md";
+    let lists_inner = |body: Value| body.to_string().contains("skill://scripted/inner/SKILL.md");
+    let all = call(&base, "skills/get", uri).await;
+    assert!(lists_inner(all));
+    let filtered = call_at(&format!("{base}/mcp?skills=!inner"), "skills/get", uri).await;
+    assert!(
+        filtered.to_string().contains("scripts/run.sh"),
+        "{filtered}"
+    );
+    assert!(!lists_inner(filtered));
+}
+
+/// A copy of the `scripted` skill plus a file of `blob`.
+fn scripted_with(blob: &[u8]) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    copy_dir(&fixtures().join("scripted"), &dir.path().join("scripted"));
+    std::fs::write(dir.path().join("scripted/blob.bin"), blob).unwrap();
+    dir
+}
+
+#[tokio::test]
+async fn a_bundle_over_the_lambda_response_limit_is_advised_against() {
+    // Hash output does not compress.
+    let blob: Vec<u8> = (0..160_000_u32)
+        .flat_map(|i| Sha256::digest(i.to_le_bytes()).to_vec())
+        .collect();
+    let dir = scripted_with(&blob);
+    let base = spawn_with(load_catalog(dir.path()).unwrap(), None).await;
+
+    let uri = "skill://scripted/SKILL.md";
+    let text = read(&base, uri).await;
+    assert!(text.contains("Do not try to download them"), "{text}");
+    assert!(!text.contains("bundle://"), "{text}");
+    let body = call(&base, "resources/read", "bundle://scripted").await;
+    assert!(body["error"].is_object(), "{body}");
+
+    let listed = call(&base, "skills/get", uri).await;
+    let digest: String = Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert!(listed.to_string().contains(&digest), "{listed}");
+}
+
+#[tokio::test]
+async fn large_files_that_compress_below_the_limit_keep_the_link() {
+    let dir = scripted_with(&vec![b'x'; 5_000_000]);
+    let base = spawn_with(load_catalog(dir.path()).unwrap(), None).await;
+
+    let text = read(&base, "skill://scripted/SKILL.md").await;
+    assert!(text.contains("bundle://scripted"), "{text}");
 }

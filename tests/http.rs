@@ -1,6 +1,9 @@
 //! Starts the real router on a random port and exercises auth (static token
 //! and Entra ID against a fake Entra), skills/list and the `?skills=` filter.
 
+mod common;
+use common::copy_dir;
+
 use std::{
     num::NonZeroU64,
     path::{Path, PathBuf},
@@ -485,6 +488,7 @@ async fn version_lists_loaded_and_pending_archives_as_json() {
             interval: Duration::from_secs(3600),
             wait: Duration::from_millis(100),
             task_timeout: Duration::from_secs(1),
+            start_timeout: Duration::from_secs(1),
         },
     )
     .await
@@ -822,19 +826,6 @@ struct CountingSource {
     calls: AtomicUsize,
 }
 
-fn copy_dir(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for entry in std::fs::read_dir(from).unwrap() {
-        let entry = entry.unwrap();
-        let target = to.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() {
-            copy_dir(&entry.path(), &target);
-        } else {
-            std::fs::copy(entry.path(), target).unwrap();
-        }
-    }
-}
-
 impl SkillSource for CountingSource {
     fn id(&self) -> String {
         "counting".into()
@@ -879,6 +870,7 @@ async fn unauthenticated_requests_never_refresh_skills() {
             interval: Duration::ZERO,
             wait: Duration::from_secs(2),
             task_timeout: Duration::from_secs(1),
+            start_timeout: Duration::from_secs(1),
         },
     )
     .await

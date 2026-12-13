@@ -75,7 +75,7 @@ impl Manifest {
                     !patterns.is_empty(),
                     "`skills` is empty; omit it to include every skill"
                 );
-                let filter = SkillFilter::from_patterns(patterns.iter().map(String::as_str))
+                let filter = SkillFilter::from_patterns(patterns.iter().map(|p| p.as_str()))
                     .context("invalid pattern in `skills`")?;
                 Members::Matching(filter)
             }
@@ -198,6 +198,16 @@ mod tests {
     fn empty_skills_list_is_refused() {
         let err = error("manifestVersion: 1\nname: s\nversion: v\nskills: []\n");
         assert!(err.contains("`skills` is empty"), "{err}");
+    }
+
+    #[test]
+    fn blank_pattern_is_refused() {
+        // It would select nothing to include, which means every skill.
+        for blank in ["''", "' '", "'!'", "'! '"] {
+            let text = format!("manifestVersion: 1\nname: s\nversion: v\nskills: [{blank}]\n");
+            let err = error(&text);
+            assert!(err.contains("skills[0]"), "{blank}: {err}");
+        }
     }
 
     #[test]

@@ -69,17 +69,33 @@ pub struct S3Source {
 }
 
 impl S3Source {
-    /// Parse `uri` and build an S3 client whose calls time out after `timeout`.
-    /// AWS region and credentials come from the standard AWS environment.
-    pub async fn new(uri: &str, timeout: Duration) -> anyhow::Result<Self> {
+    /// The AWS config every S3 call uses: region and credentials from the
+    /// standard AWS environment, calls timing out after `timeout`. Load it
+    /// once and share it between archives.
+    pub async fn sdk_config(timeout: Duration) -> aws_config::SdkConfig {
+        let timeouts = aws_config::timeout::TimeoutConfig::builder()
+            .connect_timeout(timeout)
+            .read_timeout(timeout)
+            .operation_timeout(timeout)
+            .build();
+        aws_config::from_env().timeout_config(timeouts).load().await
+    }
+
+    /// Parse `uri` and build an S3 client from `config`.
+    pub fn with_config(config: &aws_config::SdkConfig, uri: &str) -> anyhow::Result<Self> {
         let (bucket, key) = split_uri(uri)
             .filter(|(_, k)| !k.is_empty())
             .with_context(|| format!("expected s3://bucket/key, got {uri:?}"))?;
         Ok(Self {
-            client: client(timeout).await,
+            client: Client::new(config),
             bucket: bucket.into(),
             key: key.into(),
         })
+    }
+
+    /// [`sdk_config`](Self::sdk_config) and [`with_config`](Self::with_config) in one.
+    pub async fn new(uri: &str, timeout: Duration) -> anyhow::Result<Self> {
+        Self::with_config(&Self::sdk_config(timeout).await, uri)
     }
 }
 
@@ -107,7 +123,7 @@ impl S3Prefix {
             format!("{prefix}/")
         };
         Ok(Self {
-            client: client(timeout).await,
+            client: Client::new(&S3Source::sdk_config(timeout).await),
             bucket: bucket.into(),
             prefix,
         })
@@ -174,17 +190,6 @@ fn split_uri(uri: &str) -> Option<(&str, &str)> {
     uri.strip_prefix("s3://")
         .and_then(|rest| rest.split_once('/'))
         .filter(|(b, _)| !b.is_empty())
-}
-
-/// An S3 client whose calls time out after `timeout`.
-async fn client(timeout: Duration) -> Client {
-    let timeouts = aws_config::timeout::TimeoutConfig::builder()
-        .connect_timeout(timeout)
-        .read_timeout(timeout)
-        .operation_timeout(timeout)
-        .build();
-    let config = aws_config::from_env().timeout_config(timeouts).load().await;
-    Client::new(&config)
 }
 
 impl SkillSource for S3Source {
@@ -262,7 +267,9 @@ impl Read for BodyReader {
     }
 }
 
-/// Extract regular files and directories only. `unpack_in` already refuses
+/// Extract regular files only, and the directories they need. Directory entries
+/// are skipped: their mode could make a directory read-only, which blocks both
+/// the files inside it and its later removal. `unpack_in` already refuses
 /// entries that would land outside `dest` (`..`, absolute paths). Stops before
 /// the file that would take the total past `max_bytes`. Returns the total.
 fn unpack(archive: impl Read, dest: &Path, max_bytes: u64) -> anyhow::Result<u64> {
@@ -272,17 +279,16 @@ fn unpack(archive: impl Read, dest: &Path, max_bytes: u64) -> anyhow::Result<u64
     for entry in tar.entries()? {
         let mut entry = entry?;
         let kind = entry.header().entry_type();
-        if kind == EntryType::Regular {
-            total = total.saturating_add(entry.size());
-            anyhow::ensure!(
-                total <= max_bytes,
-                "skills tarball unpacks to more than the limit of {} MiB",
-                max_bytes / MIB
-            );
+        if kind != EntryType::Regular {
+            continue;
         }
-        if matches!(kind, EntryType::Regular | EntryType::Directory) {
-            entry.unpack_in(dest)?;
-        }
+        total = total.saturating_add(entry.size());
+        anyhow::ensure!(
+            total <= max_bytes,
+            "skills tarball unpacks to more than the limit of {} MiB",
+            max_bytes / MIB
+        );
+        entry.unpack_in(dest)?;
     }
     Ok(total)
 }
@@ -376,6 +382,29 @@ mod tests {
         b.append_data(&mut link, "hello/passwd", io::empty())
             .unwrap();
         b.into_inner().unwrap().finish().unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unpack_accepts_read_only_directories() {
+        let mut b = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
+        let mut dir = header(EntryType::Directory, 0);
+        dir.set_mode(0o555);
+        b.append_data(&mut dir, "hello", io::empty()).unwrap();
+        b.append_data(
+            &mut header(EntryType::Regular, 1),
+            "hello/SKILL.md",
+            &b"x"[..],
+        )
+        .unwrap();
+        let archive = b.into_inner().unwrap().finish().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("skills");
+
+        unpack(&archive[..], &root, MIB).unwrap();
+
+        assert!(root.join("hello/SKILL.md").is_file());
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

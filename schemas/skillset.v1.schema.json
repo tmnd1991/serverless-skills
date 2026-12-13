@@ -28,11 +28,12 @@
   },
   "$defs": {
     "SkillPatterns": {
-      "description": "Globs over skill names; a leading `!` excludes. Omit to include every skill in the root.",
+      "description": "Globs over skill names; a leading `!` excludes. A blank pattern is refused. Omit to include every skill in the root.",
       "type": "array",
       "minItems": 1,
       "items": {
-        "type": "string"
+        "type": "string",
+        "pattern": "[^!\\s]"
       }
     }
   }

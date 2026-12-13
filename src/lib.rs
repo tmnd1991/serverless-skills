@@ -205,9 +205,13 @@ impl SkillServer {
         self.bundles.augment(visible.snapshot(), name, &text)
     }
 
-    /// Fix the size and digest of the skill's `SKILL.md` when it is augmented,
-    /// so they match what `resources/read` serves.
+    /// Make the skill's file list match what `resources/read` serves: without
+    /// the files of hidden nested skills, and with the size and digest of the
+    /// augmented `SKILL.md`.
     fn fix_manifest(&self, visible: &Visible, skill: &mut Skill) {
+        if let SkillResources::Files(files) = &mut skill.resources {
+            files.retain(|f| visible.allows_uri(&f.uri));
+        }
         if let SkillResources::Files(files) = &mut skill.resources
             && let Some(file) = files.iter_mut().find(|f| f.uri == skill.uri)
             && let Some(text) = self.augmented_manifest(visible, &skill.uri)
@@ -284,10 +288,12 @@ pub enum AllowedHosts {
 
 impl AllowedHosts {
     /// Parse the `MCP_ALLOWED_HOSTS` convention: unset/empty → loopback,
-    /// `*` → any, otherwise a comma-separated list.
+    /// `*` → any, otherwise a comma-separated list. A list without any host
+    /// means loopback too: rmcp reads an empty list as "any host".
     pub fn parse(value: Option<&str>) -> Self {
         match value.map(str::trim) {
-            None | Some("") => Self::Loopback,
+            None => Self::Loopback,
+            Some(list) if list.split(',').all(|h| h.trim().is_empty()) => Self::Loopback,
             Some("*") => Self::Any,
             Some(list) => Self::List(
                 list.split(',')
@@ -432,6 +438,10 @@ mod tests {
         assert!(matches!(AllowedHosts::parse(None), AllowedHosts::Loopback));
         assert!(matches!(
             AllowedHosts::parse(Some(" ")),
+            AllowedHosts::Loopback
+        ));
+        assert!(matches!(
+            AllowedHosts::parse(Some(" , ")),
             AllowedHosts::Loopback
         ));
         assert!(matches!(AllowedHosts::parse(Some("*")), AllowedHosts::Any));

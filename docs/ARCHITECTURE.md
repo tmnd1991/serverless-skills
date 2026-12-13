@@ -146,7 +146,7 @@ Lambda runs.
 
 | Module | Responsibility | Boundaries |
 |---|---|---|
-| `src/main.rs` | Reads env vars, builds `Auth` (fails on no mechanism or a partial `ENTRA_*` set), derives the Entra URLs from `ENTRA_TENANT_ID`, picks bundled or S3 mode and one or several archives (`SKILLS_*_URI(S)`, `SKILLS_DIR(S)`), loads the catalog once, serves on `0.0.0.0:$PORT`, handles SIGTERM/Ctrl-C. | The only place that reads env vars, except AWS region and credentials, which `S3Source::new` resolves through `aws_config`. No request logic. |
+| `src/main.rs` | Reads env vars, builds `Auth` (fails on no mechanism or a partial `ENTRA_*` set), derives the Entra URLs from `ENTRA_TENANT_ID`, picks bundled or S3 mode and one or several archives (`SKILLS_*_URI(S)`, `SKILLS_DIR(S)`), loads the catalog once, serves on `0.0.0.0:$PORT`, handles SIGTERM/Ctrl-C. | The only place that reads env vars, except AWS region and credentials, which `S3Source::sdk_config` resolves through `aws_config` once for all archives. No request logic. |
 | `src/lib.rs` | `SkillServer` (rmcp `ServerHandler`), `build_router` (routes, transport config, middleware, `/version`), `load_catalog` and `load_catalogs` (directories), `AllowedHosts`, `AppConfig` (`auth: Auth`, `allowed_hosts`, `bundle: BundleConfig`), `GIT_SHA`. Re-exports `ArchiveConfig`, `Auth`, `BearerToken`, `BoxFuture`, `BundleConfig`, `Catalog`, `EntraConfig`, `Discovery`, `Fetched`, `MAX_ARCHIVES`, `RefreshConfig`, `Refresher`, `S3Prefix`, `S3Source`, `SigningKey` and `SkillSource`. | Owns the HTTP and MCP contract. Each request takes one snapshot of the catalog and reads only from it. Depends on `auth`, `bundle`, `catalog`, `entra`, `filter`, `http`, `keys`, `oauth`, `refresh`, `skillset`, `source` and `validate`, which are private modules. |
 | `src/auth.rs` | `BearerToken` newtype (non-empty, `Debug` prints `[REDACTED]`), the `Auth` enum (`Static`, `Entra`, `Both`) and the `require_auth` middleware: static token first (constant-time compare), then Entra. Maps outcomes to `401`, `403` and `503`. | Knows nothing about MCP or skills. |
 | `src/entra.rs` | `EntraConfig` (`issuer`, `jwks_url`, `authorize_url`, `token_url`, `client_id`, `required_role`, `scope`) and token validation: RS256 only, exact `iss` and `aud`, `exp`/`nbf` with 60 s leeway, required role in `roles`. JWKS cache with lazy fetch and rate-limited refetch. | Takes URLs, not a tenant ID (`main.rs` derives them). Knows nothing about MCP. |
@@ -191,7 +191,7 @@ Invariants:
   and swaps it in once, so a request never sees skills of one version with the skill set of
   another, or one archive new and the other old. Each version is unpacked into its own directory
   under `/tmp/skills`. The directory is removed when the last request that holds the snapshot is
-  done. Only `GET /bundle/{name}` reads skill files from disk.
+  done. After the load, only `GET /bundle/{name}` reads skill files from disk.
 - After manifest filtering, no skill name is served by two archives, no two skill sets share a
   name, and no member skill root lies inside the root of another archive's member skill. The
   check runs at cold start and on every candidate snapshot, and a snapshot that fails is not
@@ -310,7 +310,7 @@ flowchart TB
   Lambda is `*`; it can be pinned to the Function URL host after the first apply.
 - **IAM:** the role has only `AWSLambdaBasicExecutionRole`. S3 mode adds `s3:GetObject` on the
   single tarball key.
-- **Archive safety:** only regular files and directories are unpacked. Symlinks, hardlinks and
+- **Archive safety:** only regular files and the directories that hold them are unpacked. Symlinks, hardlinks and
   paths that escape the root are skipped.
 - **Bucket:** all public access is blocked.
 
@@ -321,7 +321,8 @@ flowchart TB
 - Key events: `skills catalog loaded` (skill and pending archive count), `skills loaded` and
   `skills reloaded` (per skill set: name, version, ETag, skills), `skill archive not loaded yet`,
   `skill archive found` and `skill archive removed` (prefix mode), `listing skill archives failed`,
-  `starting` (allowed hosts, git SHA), `skills refresh failed`, `skills refresh timed out`, `jwks fetch failed`,
+  `starting` (allowed hosts, git SHA), `skills refresh failed` (also for an archive that timed out),
+  `skill bundle too large to download` (skill, archive, bytes), `jwks fetch failed`,
   `token request forwarded` (status only), `token endpoint unreachable`.
 - Version: `GET /version` returns the git SHA of the build (`-dirty` suffix for uncommitted
   builds). The MCP server info version is `<crate version>+<sha>`.
@@ -332,8 +333,12 @@ flowchart TB
 - Instances share no state. Each warm instance keeps its own catalog snapshot, rebuilt on cold
   start.
 - S3 refresh failures and timeouts keep the old skills. The next attempt is one interval later.
-- A refresh is capped at `2 × SKILLS_FETCH_TIMEOUT_SECS`. A request waits at most
+- A refresh is capped at `2 × SKILLS_FETCH_TIMEOUT_SECS`. An archive that is not done by then
+  counts as failed, and the others are still applied. A request waits at most
   `SKILLS_REFRESH_WAIT_MS` for it, then is served with the current skills.
+- A cold start is capped at `SKILLS_START_TIMEOUT_SECS` (default 8; Terraform sets `timeout` - 2).
+  An archive that is not loaded by then counts as not fetched.
+- In prefix mode both caps include the listing. A listing that is not done in time counts as failed.
 - Unpacking goes to a new directory and is served only if the whole snapshot is valid; a refused
   version's directory is deleted.
 - Memory: `SKILLS_MAX_MB` (default 30% of `memory_size`) refuses a tarball that would not fit
@@ -396,5 +401,5 @@ revised decisions as ADRs with the `lab-architecture-decision-records` skill.
   once `SKILLS_REFRESH_SECS` has passed. `SKILLS_REFRESH_SECS = 0` means cold start only.
 - Bundled mode: skills change only with a redeploy.
 - Only regular files and directories in the tarball are served; links are dropped.
-- `resources/read` of `SKILL.md` returns the stored text plus a fixed block for skills that have other files; `skills/get` and `resources/list` report the size and digest of that text. The signed link is in the separate resource `bundle://<name>`. Only skills directly under the skills root whose names use letters, digits, `-`, `.` and `_` get the block.
+- `resources/read` of `SKILL.md` returns the stored text plus a fixed block for skills that have other files; `skills/get` and `resources/list` report the size and digest of that text. A skill whose bundle is over 4.5 MB gets a block that advises against the download, and no `bundle://<name>`. The signed link is in the separate resource `bundle://<name>`. Only skills directly under the skills root whose names use letters, digits, `-`, `.` and `_` get the block.
 - A skill folder with a nested skill puts the nested files in the parent's bundle. `?skills=` and `skillset.yaml` hide `bundle://<name>` of filtered skills. They do not filter the `/bundle` HTTP route.

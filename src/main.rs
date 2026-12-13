@@ -33,6 +33,8 @@ async fn main() -> anyhow::Result<()> {
             let refresh_secs = env_u64(env_nonempty, "SKILLS_REFRESH_SECS", 60)?;
             let refresh_wait =
                 Duration::from_millis(env_u64(env_nonempty, "SKILLS_REFRESH_WAIT_MS", 300)?);
+            let start_timeout =
+                Duration::from_secs(env_u64(env_nonempty, "SKILLS_START_TIMEOUT_SECS", 8)?);
             let archive_config = |multi| -> anyhow::Result<ArchiveConfig> {
                 Ok(ArchiveConfig {
                     work_root: PathBuf::from(S3_SKILLS_DIR),
@@ -44,6 +46,7 @@ async fn main() -> anyhow::Result<()> {
                 interval: Duration::from_secs(refresh_secs),
                 wait: refresh_wait,
                 task_timeout: fetch_timeout.saturating_mul(2),
+                start_timeout,
             };
             let (skills, refresher) = match archives {
                 Archives::S3Prefix { uri } => {
@@ -51,9 +54,10 @@ async fn main() -> anyhow::Result<()> {
                     Refresher::discover(prefix, archive_config(true)?, refresh_config).await
                 }
                 Archives::S3 { uris, multi } => {
+                    let aws = S3Source::sdk_config(fetch_timeout).await;
                     let mut sources: Vec<Arc<dyn SkillSource>> = Vec::with_capacity(uris.len());
                     for uri in &uris {
-                        sources.push(Arc::new(S3Source::new(uri, fetch_timeout).await?));
+                        sources.push(Arc::new(S3Source::with_config(&aws, uri)?));
                     }
                     Refresher::start(sources, archive_config(multi)?, refresh_config).await
                 }

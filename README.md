@@ -74,6 +74,7 @@ Client ──HTTPS──▶ Function URL (auth NONE, BUFFERED)
 | `SKILLS_REFRESH_SECS` | `60` | S3 mode: minimum seconds between update checks. `0` means cold start only. |
 | `SKILLS_REFRESH_WAIT_MS` | `300` | S3 mode: how long a request waits for a running update before it is served with the current skills. |
 | `SKILLS_FETCH_TIMEOUT_SECS` | `5` | S3 mode: S3 connect/read timeout. A whole refresh is capped at twice this. |
+| `SKILLS_START_TIMEOUT_SECS` | `8` | S3 mode: how long a cold start waits for the tarballs. Keep it below the Lambda timeout: Terraform sets it to `timeout` - 2. See [Skills from S3](#skills-from-s3). |
 | `SKILLS_MAX_MB` | 30% of memory | S3 mode: most MB of files all skills tarballs together may unpack to. Unset, it is 30% of `AWS_LAMBDA_FUNCTION_MEMORY_SIZE` (76 at 256 MB), or no limit outside Lambda. Must be above 0. See [Skill set size](#skill-set-size). |
 | `PORT` | `8080` | Listen port. |
 | `MCP_ALLOWED_HOSTS` | loopback | `Host` header allowlist used by rmcp against DNS rebinding. Unset means `localhost`/`127.0.0.1`/`::1`, `*` means any host, or give a comma-separated list. |
@@ -196,6 +197,7 @@ Set it up before the first run:
 | `AWS_DEPLOY_ROLE_ARN` | `terraform -chdir=terraform/bootstrap output -raw deploy_role_arn` |
 | `TF_STATE_BUCKET`, `TF_STATE_REGION` | Same values as in `terraform/s3.tfbackend` |
 | `SKILLS_BUCKET` | `skills_bucket`; leave unset for the default name |
+| `SKILLS_KEYS` | `skills_keys` as a JSON list, e.g. `["backend.tar.gz","ops.tar.gz"]`; leave unset for the single `skills.tar.gz` |
 | `ENTRA_TENANT_ID`, `ENTRA_CLIENT_ID`, `ENTRA_REQUIRED_ROLE`, `ENTRA_SCOPE` | The `entra_*` Terraform variables |
 
 The deploy role cannot change IAM, change the skills bucket, or create and delete resources. A
@@ -219,7 +221,9 @@ rm -f skills.tar.gz
 
 How updates reach the function:
 - **Cold start:** the function streams the tarball from S3 and unpacks it to
-  `/tmp/skills`. The catalog is held in memory.
+  `/tmp/skills`. The catalog is held in memory. A tarball that is not loaded within
+  `SKILLS_START_TIMEOUT_SECS` counts as not fetched. If a large tarball needs longer, raise the
+  Terraform variable `timeout`.
 - **Warm:** there is no timer, because Lambda freezes between invocations, and an idle function
   makes no S3 calls. On an authenticated `/mcp` request, if `SKILLS_REFRESH_SECS` have passed
   since the last check, the function starts a background task. The task does a conditional
@@ -232,7 +236,7 @@ How updates reach the function:
 - **Failures:** S3 errors, timeouts and bad archives are logged, and the old skills keep
   serving. The next check is one interval later. With several tarballs, see
   [Several skill sets](#several-skill-sets).
-- **Unpacking:** only regular files and directories are extracted. Symlinks, hardlinks and paths
+- **Unpacking:** only regular files and the directories that hold them are extracted. Symlinks, hardlinks and paths
   that escape the root are skipped.
 - **Size limit:** a tarball whose files add up to more than `SKILLS_MAX_MB` is refused. On a warm
   instance the old skills keep serving and the refusal is logged as `skills refresh failed`. At
@@ -398,7 +402,7 @@ skills:                 # optional; omit it to serve every skill in the root
 - Versions compare as text: `1.10.0` sorts before `1.9.0`. Use sortable versions, for example
   zero-padded numbers or dates.
 - An invalid manifest is refused: unknown fields, a `manifestVersion` other than `1`, a blank
-  `name` or `version`, `skills: []`, or an invalid glob. The schema checks all of these except
+  `name` or `version`, `skills: []`, a blank pattern in `skills`, or an invalid glob. The schema checks all of these except
   the glob syntax. The error names the field, for example `manifestVersion: invalid value`. At cold start the function does not
   start. On a refresh the old skills and skill set keep serving, and the error is logged as
   `skills refresh failed`.
@@ -535,6 +539,12 @@ The URL carries its own signature, so the download needs no token and no second 
 for `BUNDLE_URL_TTL_SECS` seconds and for one skill. After that the route answers `403`; the agent
 reads `bundle://<name>` again for a new link. The archive keeps the permission bits of the files in the
 skills folder. Re-extracting overwrites files but does not delete files removed from the skill.
+
+A bundle over 4.5 MB (compressed) cannot be downloaded, because a Function URL response is capped
+at 6 MB and base64 makes the file a third larger. The server logs `skill bundle too large to
+download` when it loads such a skill. The skill is still served, but its `SKILL.md` gets no link. It
+tells the agent not to download the files, and to read a small one as a `skill://<name>/<path>`
+resource.
 
 Only skills directly under the skills root get a link. A skill in a subfolder
 (`skills/<group>/<name>/`) does not.

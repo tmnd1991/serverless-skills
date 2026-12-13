@@ -8,7 +8,7 @@
 //! a snapshot sees one consistent state from start to finish.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     sync::{Arc, PoisonError, RwLock},
@@ -18,6 +18,7 @@ use anyhow::Context;
 use rmcp::{handler::server::skill_catalog::SkillCatalog, model::Skill};
 
 use crate::{
+    bundle,
     keys::NameKey,
     skillset::{Manifest, Members},
     validate::{self, Limits},
@@ -71,6 +72,8 @@ pub(crate) struct Skillset {
     pub(crate) roots: Vec<Root>,
     /// The skills the manifest puts in the skill set, ordered by URI.
     pub(crate) members: Vec<Skill>,
+    /// Names of the members whose bundle is too large to download.
+    pub(crate) oversized: HashSet<String>,
     _guard: Option<DirGuard>,
 }
 
@@ -104,7 +107,7 @@ impl Skillset {
                 Members::Matching(_) => " after filtering by skillset.yaml",
             }
         );
-        Ok(Self {
+        let mut set = Self {
             slot: origin.slot,
             id: origin.id,
             name: manifest.name,
@@ -115,8 +118,11 @@ impl Skillset {
             catalog,
             roots,
             members,
+            oversized: HashSet::new(),
             _guard: origin.guard,
-        })
+        };
+        set.oversized = bundle::oversized(&set);
+        Ok(set)
     }
 
     /// `skillset "name" (id)`, or just the id without a manifest.
