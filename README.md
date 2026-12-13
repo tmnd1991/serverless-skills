@@ -69,7 +69,8 @@ Client ──HTTPS──▶ Function URL (auth NONE, BUFFERED)
 | `SKILLS_DIR` | `./skills` | Bundled mode: skills root. It is `/var/task/skills` on Lambda. |
 | `SKILLS_DIRS` | unset | Bundled mode with several skill sets: comma-separated skills roots, each with a `skillset.yaml` that names it. Not together with `SKILLS_DIR`. See [Several skill sets](#several-skill-sets). |
 | `SKILLS_S3_URI` | unset | `s3://bucket/key` of a skills `.tar.gz`. When set, it replaces `SKILLS_DIR` (S3 mode). |
-| `SKILLS_S3_URIS` | unset | S3 mode with several skill sets: comma-separated `s3://bucket/key` list (at most 16, no duplicates), one `.tar.gz` per skill set. Not together with `SKILLS_S3_URI`. See [Several skill sets](#several-skill-sets). |
+| `SKILLS_S3_URIS` | unset | S3 mode with several skill sets: comma-separated `s3://bucket/key` list (at most 16, no duplicates), one `.tar.gz` per skill set. Not together with `SKILLS_S3_URI` or `SKILLS_S3_PREFIX`. See [Several skill sets](#several-skill-sets). |
+| `SKILLS_S3_PREFIX` | unset | S3 mode with several skill sets, listed by the server: every `s3://bucket/prefix/<name>.tar.gz` (at most 16) is one skill set, and the prefix is listed again on each refresh. Not together with `SKILLS_S3_URI` or `SKILLS_S3_URIS`. See [Skill sets found by prefix](#skill-sets-found-by-prefix). |
 | `SKILLS_REFRESH_SECS` | `60` | S3 mode: minimum seconds between update checks. `0` means cold start only. |
 | `SKILLS_REFRESH_WAIT_MS` | `300` | S3 mode: how long a request waits for a running update before it is served with the current skills. |
 | `SKILLS_FETCH_TIMEOUT_SECS` | `5` | S3 mode: S3 connect/read timeout. A whole refresh is capped at twice this. |
@@ -274,8 +275,9 @@ good one.
 
 `terraform/bootstrap/` can create the AWS side for a gitlab.com project: the OIDC provider and the
 role `gitlab-skills-s3-upload`. Only the `main` branch of the project can use the role. It can only
-write `skills.tar.gz` in the skills bucket. Protect `main` in GitLab, because everyone who can push
-to it can publish skills.
+write `skills.tar.gz` in the skills bucket, or, with `skills_prefix` set in `terraform/bootstrap`
+too, put, delete and list the tarballs under that prefix. Protect `main` in GitLab, because
+everyone who can push to it can publish skills.
 
 1. Do the [bootstrap setup](#deploy-from-github-actions), and set `gitlab_project` in
    `terraform/bootstrap/terraform.tfvars`.
@@ -311,6 +313,18 @@ skills:s3:
     - aws s3 cp skills.tar.gz "s3://$S3_BUCKET/skills.tar.gz"
   rules:
     - if: '$CI_COMMIT_BRANCH == "main"'
+```
+
+With [skill sets found by prefix](#skill-sets-found-by-prefix), the script builds one tarball per
+folder under `skillsets/` and syncs them. `--delete` removes the tarball of a folder that is gone,
+which removes that skill set from the server:
+
+```yaml
+  script:
+    - printf '%s' "$AWS_ID_TOKEN" > "$AWS_WEB_IDENTITY_TOKEN_FILE"
+    - mkdir out
+    - for dir in skillsets/*/; do name=$(basename "$dir"); tar -czf "out/$name.tar.gz" -C "$dir" .; done
+    - aws s3 sync out/ "s3://$S3_BUCKET/skillsets/" --delete --exclude '*' --include '*.tar.gz'
 ```
 
 `terraform destroy` in `terraform/bootstrap/` also removes the GitLab provider and role.
@@ -405,6 +419,33 @@ tar -czf - -C backend-skills . | aws s3 cp - s3://<bucket>/backend.tar.gz
 
 With `SKILLS_REFRESH_SECS=0` no archive is retried, so the function refuses to start if any
 archive is pending.
+
+#### Skill sets found by prefix
+
+With `skills_keys`, a new skill set means a change in Terraform, in the upload role and in the
+publisher. With `skills_prefix` the server finds them itself: every `<prefix><name>.tar.gz`
+directly under the prefix is one skill set. Set the same prefix in both Terraform roots:
+
+```bash
+terraform -chdir=terraform apply -var skills_source=s3 -var skills_prefix=skillsets/
+terraform -chdir=terraform/bootstrap apply -var skills_prefix=skillsets/   # GitLab role, see Publish from GitLab
+terraform -chdir=terraform output -raw skills_s3_prefix   # s3://<bucket>/skillsets/
+```
+
+Terraform sets `SKILLS_S3_PREFIX` and grants the function `s3:GetObject` under the prefix and
+`s3:ListBucket` for exactly that prefix. The rules above all apply. In addition:
+
+- **Listing:** the server lists the prefix at cold start and before each refresh. Other objects,
+  and tarballs in sub-folders, are ignored. Name each tarball after its skill set; the manifest
+  name is still what identifies it.
+- **New tarball:** admitted at the next refresh like a pending archive. If it clashes, it stays
+  pending and never evicts a served skill.
+- **Deleted tarball:** its skill set is no longer served from the next refresh on. Restore the
+  object version to bring it back.
+- **Listing problems:** at cold start, a listing that fails, is empty or holds more than 16
+  tarballs stops the start. On a refresh it keeps the current skill sets and logs a warning.
+- **`/version`:** slots are numbered in key order at cold start; a tarball added later gets the
+  next number, and numbers are not reused until the next cold start.
 
 The rules, checked at cold start and on every refresh:
 

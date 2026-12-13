@@ -5,8 +5,8 @@ use std::{num::NonZeroU64, path::PathBuf, sync::Arc, time::Duration};
 use anyhow::Context;
 use skills_server::{
     AllowedHosts, AppConfig, ArchiveConfig, Auth, BearerToken, BundleConfig, EntraConfig,
-    RefreshConfig, Refresher, S3Source, SigningKey, SkillSource, build_router, load_catalog,
-    load_catalogs,
+    MAX_ARCHIVES, RefreshConfig, Refresher, S3Prefix, S3Source, SigningKey, SkillSource,
+    build_router, load_catalog, load_catalogs,
 };
 use tracing_subscriber::EnvFilter;
 
@@ -27,35 +27,42 @@ async fn main() -> anyhow::Result<()> {
 
     // Loaded once, outside the per-request factory: warm invocations reuse it.
     let (skills, refresher) = match archives_from_env(env_nonempty)? {
-        Archives::S3 { uris, multi } => {
+        archives @ (Archives::S3 { .. } | Archives::S3Prefix { .. }) => {
             let fetch_timeout =
                 Duration::from_secs(env_u64(env_nonempty, "SKILLS_FETCH_TIMEOUT_SECS", 5)?);
             let refresh_secs = env_u64(env_nonempty, "SKILLS_REFRESH_SECS", 60)?;
             let refresh_wait =
                 Duration::from_millis(env_u64(env_nonempty, "SKILLS_REFRESH_WAIT_MS", 300)?);
-            let max_bytes = max_skills_bytes(env_nonempty)?;
-            let mut sources: Vec<Arc<dyn SkillSource>> = Vec::with_capacity(uris.len());
-            for uri in &uris {
-                sources.push(Arc::new(S3Source::new(uri, fetch_timeout).await?));
-            }
-            let (skills, refresher) = Refresher::start(
-                sources,
-                ArchiveConfig {
+            let archive_config = |multi| -> anyhow::Result<ArchiveConfig> {
+                Ok(ArchiveConfig {
                     work_root: PathBuf::from(S3_SKILLS_DIR),
-                    max_bytes,
+                    max_bytes: max_skills_bytes(env_nonempty)?,
                     multi,
-                },
-                RefreshConfig {
-                    interval: Duration::from_secs(refresh_secs),
-                    wait: refresh_wait,
-                    task_timeout: fetch_timeout.saturating_mul(2),
-                },
-            )
-            .await
+                })
+            };
+            let refresh_config = RefreshConfig {
+                interval: Duration::from_secs(refresh_secs),
+                wait: refresh_wait,
+                task_timeout: fetch_timeout.saturating_mul(2),
+            };
+            let (skills, refresher) = match archives {
+                Archives::S3Prefix { uri } => {
+                    let prefix = Arc::new(S3Prefix::new(&uri, fetch_timeout).await?);
+                    Refresher::discover(prefix, archive_config(true)?, refresh_config).await
+                }
+                Archives::S3 { uris, multi } => {
+                    let mut sources: Vec<Arc<dyn SkillSource>> = Vec::with_capacity(uris.len());
+                    for uri in &uris {
+                        sources.push(Arc::new(S3Source::new(uri, fetch_timeout).await?));
+                    }
+                    Refresher::start(sources, archive_config(multi)?, refresh_config).await
+                }
+                Archives::Dirs { .. } => unreachable!("matched above"),
+            }
             .context("loading skills from S3")?;
             tracing::info!(
                 skills = skills.skill_count(),
-                archives = uris.len(),
+                pending = skills.pending_count(),
                 "skills catalog loaded"
             );
             // SKILLS_REFRESH_SECS=0 means cold start only: no refresher. An archive
@@ -132,30 +139,31 @@ fn bundle_from_env(var: impl Fn(&str) -> Option<String>) -> anyhow::Result<Bundl
     Ok(BundleConfig { key, ttl_secs })
 }
 
-/// Most archives one server may serve: bounds the fan-out of a cold start.
-const MAX_ARCHIVES: usize = 16;
-
 /// Where the skills come from.
 #[derive(Debug, PartialEq, Eq)]
 enum Archives {
     /// Tarballs in S3. `multi` when `SKILLS_S3_URIS` named them.
     S3 { uris: Vec<String>, multi: bool },
+    /// Every tarball under an S3 prefix, listed again on each refresh.
+    S3Prefix { uri: String },
     /// Directories. `multi` when `SKILLS_DIRS` named them.
     Dirs { dirs: Vec<PathBuf>, multi: bool },
 }
 
-/// Read `SKILLS_S3_URI` / `SKILLS_S3_URIS`, else `SKILLS_DIR` / `SKILLS_DIRS`.
-/// The singular variable is one archive that needs no manifest; the plural one
-/// is a list in which every archive needs a manifest that names it.
+/// Read one of `SKILLS_S3_URI`, `SKILLS_S3_URIS` and `SKILLS_S3_PREFIX`, else
+/// `SKILLS_DIR` / `SKILLS_DIRS`. A singular variable is one archive that needs
+/// no manifest; the others name archives that each need a manifest that names
+/// them.
 fn archives_from_env(var: impl Fn(&str) -> Option<String>) -> anyhow::Result<Archives> {
-    for (one, many) in [
-        ("SKILLS_S3_URI", "SKILLS_S3_URIS"),
-        ("SKILLS_DIR", "SKILLS_DIRS"),
+    for group in [
+        &["SKILLS_S3_URI", "SKILLS_S3_URIS", "SKILLS_S3_PREFIX"][..],
+        &["SKILLS_DIR", "SKILLS_DIRS"],
     ] {
-        anyhow::ensure!(
-            var(one).is_none() || var(many).is_none(),
-            "set only one of {one} and {many}"
-        );
+        let set: Vec<&str> = group.iter().copied().filter(|v| var(v).is_some()).collect();
+        anyhow::ensure!(set.len() <= 1, "set only one of {}", set.join(", "));
+    }
+    if let Some(uri) = var("SKILLS_S3_PREFIX") {
+        return Ok(Archives::S3Prefix { uri });
     }
     if let Some(uri) = var("SKILLS_S3_URI") {
         return Ok(Archives::S3 {
@@ -486,8 +494,27 @@ mod tests {
             ("SKILLS_DIR", "SKILLS_DIRS"),
         ] {
             let err = format!("{:#}", archives(&[(one, "x"), (many, "y")]).unwrap_err());
-            assert_eq!(err, format!("set only one of {one} and {many}"));
+            assert_eq!(err, format!("set only one of {one}, {many}"));
         }
+        let err = format!(
+            "{:#}",
+            archives(&[("SKILLS_S3_URIS", "x"), ("SKILLS_S3_PREFIX", "y")]).unwrap_err()
+        );
+        assert_eq!(err, "set only one of SKILLS_S3_URIS, SKILLS_S3_PREFIX");
+    }
+
+    #[test]
+    fn an_s3_prefix_is_discovered() {
+        assert_eq!(
+            archives(&[
+                ("SKILLS_S3_PREFIX", "s3://b/skillsets/"),
+                ("SKILLS_DIR", "x")
+            ])
+            .unwrap(),
+            Archives::S3Prefix {
+                uri: "s3://b/skillsets/".into()
+            }
+        );
     }
 
     #[test]

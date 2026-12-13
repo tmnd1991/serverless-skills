@@ -23,11 +23,16 @@ output "lwa_layer_arn" {
 }
 
 output "skills_s3_uri" {
-  description = "S3 mode: where to upload the skills tarball, the first one with skills_keys (null when bundled)."
-  value       = local.skills_s3 ? local.skills_uris[0] : null
+  description = "S3 mode: where to upload the skills tarball, the first one with skills_keys (null when bundled or with skills_prefix)."
+  value       = local.skills_s3 && !local.skills_discover ? local.skills_uris[0] : null
 }
 
 output "skills_s3_uris" {
-  description = "S3 mode: where to upload each skills tarball (null when bundled)."
-  value       = local.skills_s3 ? local.skills_uris : null
+  description = "S3 mode: where to upload each skills tarball (null when bundled or with skills_prefix)."
+  value       = local.skills_s3 && !local.skills_discover ? local.skills_uris : null
+}
+
+output "skills_s3_prefix" {
+  description = "S3 mode with skills_prefix: upload each skill set as <this><name>.tar.gz (null otherwise)."
+  value       = local.skills_s3 ? local.skills_prefix_uri : null
 }

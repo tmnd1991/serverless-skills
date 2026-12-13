@@ -74,6 +74,32 @@ variable "skills_keys" {
   }
 }
 
+variable "skills_prefix" {
+  description = <<-EOT
+    S3 mode: serve every <prefix><name>.tar.gz in the bucket, one skill set
+    each, listed again on every refresh, so adding or deleting a tarball adds
+    or removes its skill set without a redeploy. Rules as for skills_keys, which
+    must stay empty. Use the same value in terraform/bootstrap, whose GitLab
+    role may then upload any tarball under it. Null (default): skills_keys or
+    skills_key. Suggested: "skillsets/".
+  EOT
+  type        = string
+  default     = null
+  validation {
+    # try: the functions fail on null, and || does not short-circuit.
+    condition = var.skills_prefix == null || try(
+      endswith(var.skills_prefix, "/") && length(var.skills_prefix) > 1 &&
+      !startswith(var.skills_prefix, "/") && var.skills_prefix == trimspace(var.skills_prefix),
+      false
+    )
+    error_message = "skills_prefix must be null or a key prefix such as \"skillsets/\": ending in /, not starting with /, without surrounding spaces."
+  }
+  validation {
+    condition     = var.skills_prefix == null || length(var.skills_keys) == 0
+    error_message = "Set only one of skills_prefix and skills_keys."
+  }
+}
+
 variable "skills_refresh_secs" {
   description = "S3 mode: minimum seconds between update checks (0 = cold start only)."
   type        = number

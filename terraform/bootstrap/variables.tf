@@ -29,6 +29,25 @@ variable "skills_bucket" {
   default     = null
 }
 
+variable "skills_prefix" {
+  description = <<-EOT
+    skills_prefix of the main module, such as "skillsets/". Set, the GitLab role
+    may upload, list and delete any tarball under it, so the pipeline needs no
+    list of skill sets. Null (default): it may only upload skills.tar.gz.
+  EOT
+  type        = string
+  default     = null
+  validation {
+    # try: the functions fail on null, and || does not short-circuit.
+    condition = var.skills_prefix == null || try(
+      endswith(var.skills_prefix, "/") && length(var.skills_prefix) > 1 &&
+      !startswith(var.skills_prefix, "/"),
+      false
+    )
+    error_message = "skills_prefix must be null or a key prefix such as \"skillsets/\": ending in /, not starting with /."
+  }
+}
+
 variable "gitlab_project" {
   description = <<-EOT
     Full path (group/project) of the gitlab.com project whose main branch may

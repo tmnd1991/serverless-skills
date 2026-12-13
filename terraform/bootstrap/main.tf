@@ -141,8 +141,9 @@ resource "aws_iam_role_policy" "deploy" {
 }
 
 # --- GitLab skills publisher (optional) -------------------------------------------
-# Lets a GitLab pipeline upload the skills tarball. Created only when
-# gitlab_project is set.
+# Lets a GitLab pipeline upload the skills tarball, or with skills_prefix sync
+# every skill set tarball under the prefix. Created only when gitlab_project is
+# set.
 
 resource "aws_iam_openid_connect_provider" "gitlab" {
   count          = var.gitlab_project == null ? 0 : 1
@@ -181,8 +182,24 @@ resource "aws_iam_role" "gitlab_publish" {
 data "aws_iam_policy_document" "gitlab_publish" {
   count = var.gitlab_project == null ? 0 : 1
   statement {
-    actions   = ["s3:PutObject"]
-    resources = ["arn:aws:s3:::${local.skills_bucket}/skills.tar.gz"]
+    actions = var.skills_prefix == null ? ["s3:PutObject"] : ["s3:PutObject", "s3:DeleteObject"]
+    resources = [var.skills_prefix == null ?
+      "arn:aws:s3:::${local.skills_bucket}/skills.tar.gz" :
+      "arn:aws:s3:::${local.skills_bucket}/${var.skills_prefix}*.tar.gz"
+    ]
+  }
+  # To find the tarballs of skill sets that no longer exist, e.g. aws s3 sync --delete.
+  dynamic "statement" {
+    for_each = var.skills_prefix == null ? [] : [1]
+    content {
+      actions   = ["s3:ListBucket"]
+      resources = ["arn:aws:s3:::${local.skills_bucket}"]
+      condition {
+        test     = "StringLike"
+        variable = "s3:prefix"
+        values   = ["${var.skills_prefix}*"]
+      }
+    }
   }
 }
 

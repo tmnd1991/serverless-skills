@@ -9,3 +9,7 @@ state_bucket = "my-terraform-state-bucket"
 
 # Optional: gitlab.com project whose main branch publishes the skills tarball.
 # gitlab_project = "my-group/my-skills"
+
+# Optional: the main module's skills_prefix. The GitLab role may then sync any
+# <prefix><name>.tar.gz instead of only skills.tar.gz.
+# skills_prefix = "skillsets/"

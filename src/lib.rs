@@ -27,8 +27,8 @@ pub use crate::catalog::Catalog;
 pub use crate::entra::EntraConfig;
 use crate::filter::{RequestFilter, Visible};
 use crate::http::base_url;
-pub use crate::refresh::{ArchiveConfig, RefreshConfig, Refresher};
-pub use crate::source::{BoxFuture, Fetched, S3Source, SkillSource};
+pub use crate::refresh::{ArchiveConfig, MAX_ARCHIVES, RefreshConfig, Refresher};
+pub use crate::source::{BoxFuture, Discovery, Fetched, S3Prefix, S3Source, SkillSource};
 use crate::validate::Limits;
 use axum::{
     Json, Router,
