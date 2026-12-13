@@ -37,8 +37,12 @@ pub struct RefreshConfig {
     /// How long a request waits for an in-flight refresh before using the
     /// current skills.
     pub wait: Duration,
-    /// Upper bound for one refresh (fetch + reload).
+    /// How long one refresh waits for its archives (fetch + reload). One that
+    /// is not done by then counts as failed and does not hold back the others.
     pub task_timeout: Duration,
+    /// How long the cold start waits for its archives (fetch + load). One that
+    /// is not done by then is left pending. Keep it below the Lambda timeout.
+    pub start_timeout: Duration,
 }
 
 /// Where archives are unpacked and what they may take together.
@@ -90,8 +94,8 @@ static GENERATION: AtomicU64 = AtomicU64::new(0);
 impl Refresher {
     /// Fetch every archive and serve what loads.
     ///
-    /// An archive that cannot be fetched is left pending and retried by later
-    /// refreshes. An archive that fetches but is not valid, or archives that
+    /// An archive that cannot be fetched, or is not loaded within
+    /// `start_timeout`, is left pending and retried by later refreshes. An archive that fetches but is not valid, or archives that
     /// cannot be served together, fail the start. So does a start where no
     /// archive could be fetched.
     pub async fn start(
@@ -104,7 +108,7 @@ impl Refresher {
         fs::create_dir_all(&archives.work_root)
             .with_context(|| format!("creating {}", archives.work_root.display()))?;
 
-        let fetched = fetch_all(&sources, &archives, &[]).await;
+        let fetched = fetch_all(&sources, &archives, &[], config.start_timeout).await;
         let mut sets = Vec::new();
         let mut pending: Vec<Pending> = Vec::new();
         for Archive { slot, id, loaded } in fetched {
@@ -180,10 +184,7 @@ impl Refresher {
     }
 
     async fn run(self: Arc<Self>, done: watch::Sender<bool>) {
-        let outcome = tokio::time::timeout(self.config.task_timeout, self.round()).await;
-        if outcome.is_err() {
-            tracing::warn!("skills refresh timed out");
-        }
+        self.round().await;
         self.state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -195,7 +196,8 @@ impl Refresher {
     async fn round(&self) {
         let snapshot = self.catalog.snapshot();
         let live = &snapshot.sets;
-        let fetched = fetch_all(&self.sources, &self.archives, live).await;
+        let timeout = self.config.task_timeout;
+        let fetched = fetch_all(&self.sources, &self.archives, live, timeout).await;
 
         let mut updates = Vec::new();
         let mut errors: Vec<Pending> = Vec::new();
@@ -258,12 +260,15 @@ impl Refresher {
 
 /// Fetch and load every source at once, each archive as soon as its own fetch
 /// is done. `live` holds the skill sets being served, whose versions are sent
-/// so an unchanged archive costs one `304`.
+/// so an unchanged archive costs one `304`. An archive that is not done within
+/// `timeout` is reported as unfetched.
 async fn fetch_all(
     sources: &[Arc<dyn SkillSource>],
     archives: &ArchiveConfig,
     live: &[Arc<Skillset>],
+    timeout: Duration,
 ) -> Vec<Archive> {
+    let deadline = Instant::now().checked_add(timeout);
     let total = live.iter().fold(0u64, |sum, s| sum.saturating_add(s.bytes));
     // Detached tasks, not a JoinSet: when a round times out, a fetch may be
     // unpacking on a blocking thread that cannot be stopped. The task, and the
@@ -289,8 +294,22 @@ async fn fetch_all(
         }));
     }
     let mut out = Vec::with_capacity(sources.len());
-    for task in tasks {
-        match task.await {
+    for (slot, task) in tasks.into_iter().enumerate() {
+        let joined = match deadline {
+            None => task.await,
+            Some(at) => match tokio::time::timeout_at(at, task).await {
+                Ok(joined) => joined,
+                Err(_) => {
+                    out.push(Archive {
+                        slot,
+                        id: sources[slot].id(),
+                        loaded: Loaded::Unfetched("timed out".into()),
+                    });
+                    continue;
+                }
+            },
+        };
+        match joined {
             Ok(archive) => out.push(archive),
             Err(e) => tracing::error!(error = %e, "skill fetch task failed"),
         }
@@ -648,6 +667,7 @@ mod tests {
                 interval: DUE,
                 wait: Duration::from_secs(2),
                 task_timeout: Duration::from_secs(5),
+                start_timeout: Duration::from_secs(5),
             },
         )
         .await;
@@ -694,6 +714,7 @@ mod tests {
                 interval: DUE,
                 wait: Duration::from_millis(200),
                 task_timeout: Duration::from_secs(5),
+                start_timeout: Duration::from_secs(5),
             },
         )
         .await
@@ -732,6 +753,7 @@ mod tests {
                 interval: DUE,
                 wait: Duration::from_millis(300),
                 task_timeout: Duration::from_millis(100),
+                start_timeout: Duration::from_secs(5),
             },
         )
         .await
@@ -752,6 +774,39 @@ mod tests {
             1,
             "partial directory left"
         );
+    }
+
+    #[tokio::test]
+    async fn a_stalled_archive_does_not_hold_back_the_others() {
+        let stalled = FakeSource::new("a", "v1", "one", &["x"]);
+        let healthy = FakeSource::new("b", "v1", "two", &["y"]);
+        let tmp = tempfile::tempdir().unwrap();
+        let (catalog, refresher) = Refresher::start(
+            vec![stalled.clone(), healthy.clone()],
+            ArchiveConfig {
+                work_root: tmp.path().join("skills"),
+                max_bytes: u64::MAX,
+                multi: true,
+            },
+            RefreshConfig {
+                interval: DUE,
+                wait: Duration::from_secs(2),
+                task_timeout: Duration::from_millis(300),
+                start_timeout: Duration::from_secs(5),
+            },
+        )
+        .await
+        .unwrap();
+        stalled.set_delay(Duration::from_secs(60));
+        healthy.publish("v2", &["y2"]);
+        tokio::time::sleep(DUE * 3).await;
+        refresher.maybe_refresh().await;
+        let snapshot = catalog.snapshot();
+        let names: Vec<&str> = snapshot
+            .members()
+            .map(|(_, s)| s.frontmatter.name.as_str())
+            .collect();
+        assert_eq!(names, ["x", "y2"]);
     }
 
     #[tokio::test]
@@ -782,6 +837,7 @@ mod tests {
                 interval: Duration::from_secs(3600),
                 wait: Duration::from_millis(200),
                 task_timeout: Duration::from_secs(5),
+                start_timeout: Duration::from_secs(5),
             },
         )
         .await
@@ -803,6 +859,41 @@ mod tests {
         f.refresh().await;
         assert_eq!(f.served(), ["x", "y"]);
         assert!(f.pending().is_empty());
+    }
+
+    #[tokio::test]
+    async fn cold_start_leaves_a_stalled_archive_pending_and_a_refresh_adds_it() {
+        let healthy = FakeSource::new("a", "v1", "one", &["x"]);
+        let stalled = FakeSource::new("b", "v1", "two", &["y"]);
+        stalled.set_delay(Duration::from_secs(60));
+        let tmp = tempfile::tempdir().unwrap();
+        let (catalog, refresher) = Refresher::start(
+            vec![healthy, stalled.clone()],
+            ArchiveConfig {
+                work_root: tmp.path().join("skills"),
+                max_bytes: u64::MAX,
+                multi: true,
+            },
+            RefreshConfig {
+                interval: DUE,
+                wait: Duration::from_secs(2),
+                task_timeout: Duration::from_secs(5),
+                start_timeout: Duration::from_millis(300),
+            },
+        )
+        .await
+        .unwrap();
+        let f = Fixture {
+            tmp,
+            catalog,
+            refresher,
+        };
+        assert_eq!(f.served(), ["x"]);
+        assert_eq!(f.pending(), [1]);
+
+        stalled.set_delay(Duration::ZERO);
+        f.refresh().await;
+        assert_eq!(f.served(), ["x", "y"]);
     }
 
     #[tokio::test]

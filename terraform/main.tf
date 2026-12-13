@@ -12,6 +12,8 @@ locals {
   skills_s3_env = merge(local.skills_uri_env, {
     SKILLS_REFRESH_SECS    = tostring(var.skills_refresh_secs)
     SKILLS_REFRESH_WAIT_MS = tostring(var.skills_refresh_wait_ms)
+    # Leaves 2 s of the Lambda timeout to answer the request that caused the cold start.
+    SKILLS_START_TIMEOUT_SECS = tostring(max(1, var.timeout - 2))
   }, var.skills_max_mb == null ? {} : { SKILLS_MAX_MB = tostring(var.skills_max_mb) })
   # Unpacked-size limit, as the server computes it (30% of memory unless overridden).
   skills_limit_mb = coalesce(var.skills_max_mb, floor(var.memory_size * 3 / 10))

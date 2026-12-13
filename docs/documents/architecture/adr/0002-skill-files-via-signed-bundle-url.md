@@ -75,6 +75,9 @@ sequenceDiagram
   The route is always mounted.
 - **Names.** Only skills whose name uses letters, digits, `-`, `.` and `_` get the block, so the
   name is safe in a URL, a path and the shell command.
+- **Size** (added 2026-12-13). A Function URL response is capped at 6 MB, so a bundle over 4.5 MB
+  fails. The server logs a warning when it loads such a skill. The block then advises against the
+  download, and `bundle://<name>` does not exist. The skill is still served.
 
 ## Alternatives Considered
 

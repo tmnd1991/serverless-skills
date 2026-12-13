@@ -78,12 +78,22 @@ variable "skills_refresh_secs" {
   description = "S3 mode: minimum seconds between update checks (0 = cold start only)."
   type        = number
   default     = 60
+
+  validation {
+    condition     = var.skills_refresh_secs >= 0 && var.skills_refresh_secs == floor(var.skills_refresh_secs)
+    error_message = "skills_refresh_secs must be a whole number, 0 or above."
+  }
 }
 
 variable "skills_refresh_wait_ms" {
   description = "S3 mode: how long a request waits for a running update before using the current skills."
   type        = number
   default     = 300
+
+  validation {
+    condition     = var.skills_refresh_wait_ms >= 0 && var.skills_refresh_wait_ms == floor(var.skills_refresh_wait_ms)
+    error_message = "skills_refresh_wait_ms must be a whole number, 0 or above."
+  }
 }
 
 variable "skills_max_mb" {
@@ -92,7 +102,8 @@ variable "skills_max_mb" {
   default     = null
 
   validation {
-    condition     = var.skills_max_mb == null || (var.skills_max_mb > 0 && var.skills_max_mb == floor(var.skills_max_mb))
+    # Not `||`: before Terraform 1.12 it evaluates both sides, and null > 0 is an error.
+    condition     = var.skills_max_mb == null ? true : (var.skills_max_mb > 0 && var.skills_max_mb == floor(var.skills_max_mb))
     error_message = "skills_max_mb must be null or a whole number above 0."
   }
 }

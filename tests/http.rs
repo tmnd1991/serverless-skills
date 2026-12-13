@@ -488,6 +488,7 @@ async fn version_lists_loaded_and_pending_archives_as_json() {
             interval: Duration::from_secs(3600),
             wait: Duration::from_millis(100),
             task_timeout: Duration::from_secs(1),
+            start_timeout: Duration::from_secs(1),
         },
     )
     .await
@@ -869,6 +870,7 @@ async fn unauthenticated_requests_never_refresh_skills() {
             interval: Duration::ZERO,
             wait: Duration::from_secs(2),
             task_timeout: Duration::from_secs(1),
+            start_timeout: Duration::from_secs(1),
         },
     )
     .await

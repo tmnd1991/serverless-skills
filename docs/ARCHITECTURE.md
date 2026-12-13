@@ -191,7 +191,7 @@ Invariants:
   and swaps it in once, so a request never sees skills of one version with the skill set of
   another, or one archive new and the other old. Each version is unpacked into its own directory
   under `/tmp/skills`. The directory is removed when the last request that holds the snapshot is
-  done. Only `GET /bundle/{name}` reads skill files from disk.
+  done. After the load, only `GET /bundle/{name}` reads skill files from disk.
 - After manifest filtering, no skill name is served by two archives, no two skill sets share a
   name, and no member skill root lies inside the root of another archive's member skill. The
   check runs at cold start and on every candidate snapshot, and a snapshot that fails is not
@@ -308,7 +308,7 @@ flowchart TB
   Lambda is `*`; it can be pinned to the Function URL host after the first apply.
 - **IAM:** the role has only `AWSLambdaBasicExecutionRole`. S3 mode adds `s3:GetObject` on the
   single tarball key.
-- **Archive safety:** only regular files and directories are unpacked. Symlinks, hardlinks and
+- **Archive safety:** only regular files and the directories that hold them are unpacked. Symlinks, hardlinks and
   paths that escape the root are skipped.
 - **Bucket:** all public access is blocked.
 
@@ -318,7 +318,8 @@ flowchart TB
   CloudWatch log group with 14-day retention.
 - Key events: `skills catalog loaded` (skill and archive count), `skills loaded` and
   `skills reloaded` (per skill set: name, version, ETag, skills), `skill archive not loaded yet`,
-  `starting` (allowed hosts, git SHA), `skills refresh failed`, `skills refresh timed out`, `jwks fetch failed`,
+  `starting` (allowed hosts, git SHA), `skills refresh failed` (also for an archive that timed out),
+  `skill bundle too large to download` (skill, archive, bytes), `jwks fetch failed`,
   `token request forwarded` (status only), `token endpoint unreachable`.
 - Version: `GET /version` returns the git SHA of the build (`-dirty` suffix for uncommitted
   builds). The MCP server info version is `<crate version>+<sha>`.
@@ -329,8 +330,11 @@ flowchart TB
 - Instances share no state. Each warm instance keeps its own catalog snapshot, rebuilt on cold
   start.
 - S3 refresh failures and timeouts keep the old skills. The next attempt is one interval later.
-- A refresh is capped at `2 × SKILLS_FETCH_TIMEOUT_SECS`. A request waits at most
+- A refresh is capped at `2 × SKILLS_FETCH_TIMEOUT_SECS`. An archive that is not done by then
+  counts as failed, and the others are still applied. A request waits at most
   `SKILLS_REFRESH_WAIT_MS` for it, then is served with the current skills.
+- A cold start is capped at `SKILLS_START_TIMEOUT_SECS` (default 8; Terraform sets `timeout` - 2).
+  An archive that is not loaded by then counts as not fetched.
 - Unpacking goes to a new directory and is served only if the whole snapshot is valid; a refused
   version's directory is deleted.
 - Memory: `SKILLS_MAX_MB` (default 30% of `memory_size`) refuses a tarball that would not fit
@@ -392,5 +396,5 @@ revised decisions as ADRs with the `lab-architecture-decision-records` skill.
   once `SKILLS_REFRESH_SECS` has passed. `SKILLS_REFRESH_SECS = 0` means cold start only.
 - Bundled mode: skills change only with a redeploy.
 - Only regular files and directories in the tarball are served; links are dropped.
-- `resources/read` of `SKILL.md` returns the stored text plus a fixed block for skills that have other files; `skills/get` and `resources/list` report the size and digest of that text. The signed link is in the separate resource `bundle://<name>`. Only skills directly under the skills root whose names use letters, digits, `-`, `.` and `_` get the block.
+- `resources/read` of `SKILL.md` returns the stored text plus a fixed block for skills that have other files; `skills/get` and `resources/list` report the size and digest of that text. A skill whose bundle is over 4.5 MB gets a block that advises against the download, and no `bundle://<name>`. The signed link is in the separate resource `bundle://<name>`. Only skills directly under the skills root whose names use letters, digits, `-`, `.` and `_` get the block.
 - A skill folder with a nested skill puts the nested files in the parent's bundle. `?skills=` and `skillset.yaml` hide `bundle://<name>` of filtered skills. They do not filter the `/bundle` HTTP route.
