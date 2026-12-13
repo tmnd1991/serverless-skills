@@ -150,17 +150,14 @@ impl RequestFilter {
     }
 }
 
-/// What a request chose, resolved against one snapshot.
+/// A parsed request resolved against one snapshot.
 #[derive(Debug)]
 struct Choice {
+    filter: RequestFilter,
     /// Per skill set: whether the request added it.
     added: Vec<bool>,
     /// Per skill set: whether the request subtracted it.
     removed: Vec<bool>,
-    add: Option<GlobSet>,
-    exclude: GlobSet,
-    /// Whether anything was added; if not, the base is every skill.
-    adds: bool,
 }
 
 /// The skills a request may see, and which resource URIs belong to them.
@@ -197,8 +194,9 @@ impl Visible {
         let Some(c) = &self.choice else {
             return true;
         };
-        let base = !c.adds || c.added[set] || c.add.as_ref().is_some_and(|a| a.is_match(name));
-        base && !c.removed[set] && !c.exclude.is_match(name)
+        let f = &c.filter;
+        let base = !f.adds() || c.added[set] || f.add.as_ref().is_some_and(|a| a.is_match(name));
+        base && !c.removed[set] && !f.exclude.is_match(name)
     }
 
     /// The state this request reads from.
@@ -323,11 +321,9 @@ fn resolve(snapshot: &Snapshot, f: RequestFilter) -> Result<Choice, ErrorData> {
         }
     }
     Ok(Choice {
+        filter: f,
         added,
         removed,
-        adds: f.adds(),
-        add: f.add,
-        exclude: f.exclude,
     })
 }
 
