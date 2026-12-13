@@ -34,9 +34,10 @@ async fn main() -> anyhow::Result<()> {
             let refresh_wait =
                 Duration::from_millis(env_u64(env_nonempty, "SKILLS_REFRESH_WAIT_MS", 300)?);
             let max_bytes = max_skills_bytes(env_nonempty)?;
+            let aws = S3Source::sdk_config(fetch_timeout).await;
             let mut sources: Vec<Arc<dyn SkillSource>> = Vec::with_capacity(uris.len());
             for uri in &uris {
-                sources.push(Arc::new(S3Source::new(uri, fetch_timeout).await?));
+                sources.push(Arc::new(S3Source::with_config(&aws, uri)?));
             }
             let (skills, refresher) = Refresher::start(
                 sources,

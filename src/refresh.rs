@@ -412,17 +412,21 @@ pub(crate) fn merge(live: &[Arc<Skillset>], updates: Vec<Skillset>, limits: &Lim
     }
 }
 
+fn log_set(set: &Skillset, message: &str) {
+    tracing::info!(
+        slot = set.slot,
+        archive = %set.id,
+        skillset = set.name.as_deref(),
+        version = set.version.as_deref(),
+        etag = set.etag.as_deref(),
+        skills = set.members.len(),
+        "{message}"
+    );
+}
+
 fn log_loaded(snapshot: &Snapshot) {
     for set in &snapshot.sets {
-        tracing::info!(
-            slot = set.slot,
-            archive = %set.id,
-            skillset = set.name.as_deref(),
-            version = set.version.as_deref(),
-            etag = set.etag.as_deref(),
-            skills = set.members.len(),
-            "skills loaded"
-        );
+        log_set(set, "skills loaded");
     }
 }
 
@@ -432,15 +436,7 @@ fn log_loaded_changes(before: &Snapshot, after: &Snapshot) {
         .iter()
         .filter(|s| !before.sets.iter().any(|b| Arc::ptr_eq(b, s)))
     {
-        tracing::info!(
-            slot = set.slot,
-            archive = %set.id,
-            skillset = set.name.as_deref(),
-            version = set.version.as_deref(),
-            etag = set.etag.as_deref(),
-            skills = set.members.len(),
-            "skills reloaded"
-        );
+        log_set(set, "skills reloaded");
     }
 }
 

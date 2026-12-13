@@ -1,6 +1,9 @@
 //! Starts the real router on a random port and exercises auth (static token
 //! and Entra ID against a fake Entra), skills/list and the `?skills=` filter.
 
+mod common;
+use common::copy_dir;
+
 use std::{
     num::NonZeroU64,
     path::{Path, PathBuf},
@@ -820,19 +823,6 @@ async fn jwks_outage_is_unavailable_but_static_token_works() {
 struct CountingSource {
     dir: PathBuf,
     calls: AtomicUsize,
-}
-
-fn copy_dir(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for entry in std::fs::read_dir(from).unwrap() {
-        let entry = entry.unwrap();
-        let target = to.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() {
-            copy_dir(&entry.path(), &target);
-        } else {
-            std::fs::copy(entry.path(), target).unwrap();
-        }
-    }
 }
 
 impl SkillSource for CountingSource {

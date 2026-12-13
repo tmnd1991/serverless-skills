@@ -58,25 +58,35 @@ pub struct S3Source {
 }
 
 impl S3Source {
-    /// Parse `uri` and build an S3 client whose calls time out after `timeout`.
-    /// AWS region and credentials come from the standard AWS environment.
-    pub async fn new(uri: &str, timeout: Duration) -> anyhow::Result<Self> {
-        let (bucket, key) = uri
-            .strip_prefix("s3://")
-            .and_then(|rest| rest.split_once('/'))
-            .filter(|(b, k)| !b.is_empty() && !k.is_empty())
-            .with_context(|| format!("expected s3://bucket/key, got {uri:?}"))?;
+    /// The AWS config every S3 call uses: region and credentials from the
+    /// standard AWS environment, calls timing out after `timeout`. Load it
+    /// once and share it between archives.
+    pub async fn sdk_config(timeout: Duration) -> aws_config::SdkConfig {
         let timeouts = aws_config::timeout::TimeoutConfig::builder()
             .connect_timeout(timeout)
             .read_timeout(timeout)
             .operation_timeout(timeout)
             .build();
-        let config = aws_config::from_env().timeout_config(timeouts).load().await;
+        aws_config::from_env().timeout_config(timeouts).load().await
+    }
+
+    /// Parse `uri` and build an S3 client from `config`.
+    pub fn with_config(config: &aws_config::SdkConfig, uri: &str) -> anyhow::Result<Self> {
+        let (bucket, key) = uri
+            .strip_prefix("s3://")
+            .and_then(|rest| rest.split_once('/'))
+            .filter(|(b, k)| !b.is_empty() && !k.is_empty())
+            .with_context(|| format!("expected s3://bucket/key, got {uri:?}"))?;
         Ok(Self {
-            client: Client::new(&config),
+            client: Client::new(config),
             bucket: bucket.into(),
             key: key.into(),
         })
+    }
+
+    /// [`sdk_config`](Self::sdk_config) and [`with_config`](Self::with_config) in one.
+    pub async fn new(uri: &str, timeout: Duration) -> anyhow::Result<Self> {
+        Self::with_config(&Self::sdk_config(timeout).await, uri)
     }
 }
 
