@@ -91,7 +91,7 @@ flowchart LR
 | Skills repo CI | System | Optional. A pipeline in a separate skills repo that uploads the tarball to S3 (examples: [GitHub Actions](documents/operations/skills-from-s3.md#publish-from-ci), [GitLab](documents/operations/publish-from-gitlab.md)). For GitLab, `terraform/bootstrap/` can create the OIDC provider and the publish role. |
 | Amazon S3 | System | Holds the versioned skills tarball in S3 mode. |
 | AWS Secrets Manager | System | Holds the static bearer token and the bundle signing key. Terraform generates both. |
-| Amazon CloudWatch Logs | System | Receives the function logs (14-day retention). |
+| Amazon CloudWatch Logs | System | Receives the function logs (90-day retention). |
 
 # 3. Level 2 — Containers
 
@@ -135,7 +135,7 @@ flowchart LR
 | skills-server | Rust, axum, rmcp | The MCP server. Routes: `GET /healthz` (open), `GET /version` (open, build git SHA; with `Accept: application/json` also the loaded and pending archives), `POST /mcp` (static or Entra bearer token), `GET /bundle/{name}` (open; a signed URL replaces the token). Only with Entra configured, open: `GET /.well-known/oauth-protected-resource`, `GET /.well-known/oauth-protected-resource/mcp`, `GET /.well-known/oauth-authorization-server`, `GET /oauth/authorize` (`302` to Entra without `resource`), `POST /oauth/token` (login grants and listed fields only, forwarded to Entra; other grants get `400`, § 6.1). Unknown paths answer `404`. Holds the skills catalog in memory. |
 | Skills bucket | Amazon S3, versioning on, public access blocked | Stores `skills.tar.gz` in S3 mode. Created only when `skills_source = "s3"`. |
 | Secrets | AWS Secrets Manager, default `aws/secretsmanager` key | `<function_name>/bearer-token` and `<function_name>/bundle-signing-key`. |
-| Log group | CloudWatch Logs | `/aws/lambda/<function_name>`, 14-day retention. |
+| Log group | CloudWatch Logs | `/aws/lambda/<function_name>`, 90-day retention. |
 
 ## 3.2 Inter-Container Communication
 
@@ -356,7 +356,7 @@ Dependency versions are not listed here: `Cargo.toml` and `Cargo.lock` (Rust) an
 ## 6.2 Observability
 
 - Logs: JSON on stdout via `tracing`, filter `RUST_LOG` (default `info,rmcp=warn`), into a
-  CloudWatch log group with 14-day retention.
+  CloudWatch log group with 90-day retention.
 - Key events: `skills catalog loaded` (skill and pending archive count), `skills loaded` and
   `skills reloaded` (per skill set: name, version, ETag, skills), `skill archive not loaded yet`,
   `skill archive found` and `skill archive removed` (prefix mode), `listing skill archives failed`,

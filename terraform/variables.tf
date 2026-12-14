@@ -155,7 +155,7 @@ variable "reserved_concurrency" {
 variable "log_retention_days" {
   description = "CloudWatch log retention in days."
   type        = number
-  default     = 14
+  default     = 90
 }
 
 variable "allowed_hosts" {

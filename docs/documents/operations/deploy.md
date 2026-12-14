@@ -41,7 +41,7 @@ or the bundled skills redeploy the function.
 What gets created:
 - the Lambda function: `provided.al2023`, arm64, 256 MB, 10 s, with the LWA layer
 - an IAM role with `AWSLambdaBasicExecutionRole` and read access to the two secrets below
-- a log group with 14-day retention
+- a log group with 90-day retention
 - a Function URL (`NONE`, `BUFFERED`) and the two resource-policy statements that a public
   Function URL needs (`lambda:InvokeFunctionUrl` and `lambda:InvokeFunction` via the URL).
   Terraform does not add these automatically the way the console does. Without them every

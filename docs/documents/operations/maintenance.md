@@ -53,6 +53,8 @@ Each skill fetch logs one `skill used` line: a `skills/get` call, or a `resource
 | `auth` | `static` or `entra` |
 | `oid`, `user` | Entra only: the `oid` and `preferred_username` claims. `user` is usually an email, so the log group holds personal data. |
 
+The log group keeps 90 days (`log_retention_days`), so a ranking looks back that far. The lines hold users' emails; lower the variable if that is too long.
+
 Count fetches per user and skill with CloudWatch Logs Insights on `/aws/lambda/<function_name>`:
 
 ```
