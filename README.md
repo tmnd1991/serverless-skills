@@ -170,14 +170,16 @@ What gets created:
 
 `.github/workflows/deploy.yml` runs `scripts/deploy.sh --no-skills` for every push to `main`, or
 when you start it by hand. The job waits for approval. It then gets short-lived AWS credentials
-through OIDC, so GitHub stores no AWS keys. It deploys in S3 mode to `eu-west-1`.
+through OIDC, so GitHub stores no AWS keys. It deploys in S3 mode to `eu-west-1`, with
+`skills_prefix = "skills/"` (see [Skill sets found by prefix](#skill-sets-found-by-prefix)).
 
 Set it up before the first run:
 
 1. In GitHub, create the environment `production`. Add a required reviewer, and allow deployments
    only from `main`. The workflow does not ask for approval without the required reviewer.
 2. Deploy the main module once from your workstation (see [Deploy](#deploy)), with
-   `skills_source = "s3"`. The deploy role updates resources. It does not create them.
+   `skills_source = "s3"` and `skills_prefix = "skills/"`. The deploy role updates resources. It
+   does not create them.
 3. Create the OIDC provider and the deploy role with admin credentials:
 
    ```bash
@@ -198,7 +200,6 @@ Set it up before the first run:
 | `AWS_DEPLOY_ROLE_ARN` | `terraform -chdir=terraform/bootstrap output -raw deploy_role_arn` |
 | `TF_STATE_BUCKET`, `TF_STATE_REGION` | Same values as in `terraform/s3.tfbackend` |
 | `SKILLS_BUCKET` | `skills_bucket`; leave unset for the default name |
-| `SKILLS_KEYS` | `skills_keys` as a JSON list, e.g. `["backend.tar.gz","ops.tar.gz"]`; leave unset for the single `skills.tar.gz` |
 | `ENTRA_TENANT_ID`, `ENTRA_CLIENT_ID`, `ENTRA_REQUIRED_ROLE`, `ENTRA_SCOPE` | The `entra_*` Terraform variables |
 
 The deploy role cannot change IAM, change the skills bucket, or create and delete resources. A
