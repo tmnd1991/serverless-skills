@@ -369,8 +369,13 @@ starts from every skill.
 | (none) | every skill |
 | `@lab,simplify,glab` | the `lab` skill set, plus `simplify` and `glab` |
 | `git-*,aws-*,!aws-legacy` | `git-*` and `aws-*`, without `aws-legacy` |
-| `@backend,!git-old` | `backend` without `git-old` |
+| `@backend,!git-old` | all skills of `backend` minus the skill `git-old` |
 | `!@legacy` | every skill except those of the `legacy` skill set |
+
+To take a skill set and leave one skill out, add the set and subtract the skill:
+`?skills=@backend,!git-old` is every skill of `backend` except `git-old`. The `!` token removes
+`git-old` from the result wherever it comes from, and it works the same for a glob
+(`@backend,!git-*`) or a skill set (`@backend,@ops,!@ops` is just `backend`).
 
 Skills that are not chosen are left out of `skills/list` and `resources/list`, and reading them
 answers as if they didn't exist. A request only chooses among what the server serves: skills a

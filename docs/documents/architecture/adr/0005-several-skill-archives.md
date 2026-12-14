@@ -69,7 +69,7 @@ served archives leave, and the candidate's total is checked again before the swa
 
 **Client filter.** `RequestFilter` splits `?skills=` into `@name` tokens and patterns. Names select
 skill sets (union, exact, case-insensitive). Patterns add skills by name from every skill set,
-and `!` tokens subtract last. A pattern character after `@`, an empty `@` or `!`, or an unknown
+and `!` tokens subtract last: `@backend,!git-old` is all skills of `backend` minus `git-old`. A pattern character after `@`, an empty `@` or `!`, or an unknown
 or pending skill set returns `-32602`. A plain skill name that no loaded skill has matches
 nothing and is logged as a warning. The unknown
 skill set message lists the loaded skill sets and counts the pending archives.
