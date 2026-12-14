@@ -2788,7 +2788,6 @@ dependencies = [
  "regress",
  "reqwest",
  "rmcp",
- "schemars 0.8.22",
  "serde",
  "serde_json",
  "serde_path_to_error",
