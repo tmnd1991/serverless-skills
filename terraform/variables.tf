@@ -160,11 +160,10 @@ variable "log_retention_days" {
 
 variable "allowed_hosts" {
   description = <<-EOT
-    Value of MCP_ALLOWED_HOSTS: Host headers the MCP transport accepts.
-    "*" accepts any host (the Function URL hostname is only known after the
-    function exists, and the bearer token is the access control). After the
-    first apply you can pin it to the Function URL host, e.g.
-    "abc123.lambda-url.eu-west-1.on.aws".
+    Value of MCP_ALLOWED_HOSTS: Host headers /mcp and the OAuth metadata accept,
+    comma-separated. "*" accepts any host (the Function URL hostname is only
+    known after the function exists). scripts/deploy.sh pins it to that host,
+    e.g. "abc123.lambda-url.eu-west-1.on.aws", unless it is set explicitly.
   EOT
   type        = string
   default     = "*"

@@ -2,14 +2,29 @@
 
 ## Host allowlist
 
-rmcp checks the `Host` header, and by default it accepts only loopback hosts. The Function URL
-hostname exists only after the function is created, so referencing it from the function's own
-env would be a dependency cycle. For that reason `allowed_hosts` defaults to `*`, and the bearer
-token is the access control. To pin it after the first apply:
+The server builds its public URL from the `X-Forwarded-Proto` and `Host` headers. It puts that URL in the
+bundle download command, the OAuth metadata and the `401` challenge. `/mcp` and the OAuth metadata
+refuse a request, and log a warning, in these cases:
 
-```bash
-terraform apply -var "allowed_hosts=$(terraform output -raw function_url | sed -E 's#https://([^/]+)/#\1#')"
+| Case | Answer |
+|---|---|
+| `Host` is missing, or is not a plain host name or IP address with an optional port | `400` |
+| `X-Forwarded-Proto` is present and is not exactly `http` or `https` (a list such as `https,http` is refused) | `400` |
+| `Host` is not in `MCP_ALLOWED_HOSTS` | `403` |
+
+`scripts/deploy.sh` pins `allowed_hosts` to the Function URL host, which it reads from the Terraform
+state. The host does not exist before the first apply, so that deploy uses the default `*`. Deploy again
+to pin it. To accept other hosts, for example a custom domain, set the full list in
+`terraform.tfvars`. It overrides the value from the script:
+
+```hcl
+allowed_hosts = "abc123.lambda-url.eu-west-1.on.aws,skills.example.com"
 ```
+
+A plain `terraform apply`, for example to rotate a secret, does not run the script. Without
+`allowed_hosts` in `terraform.tfvars` it sets `*` again until the next deploy.
+
+If the Function URL is recreated, its host changes and clients get `403`. Run `scripts/deploy.sh` again.
 
 ## Rotate the token
 

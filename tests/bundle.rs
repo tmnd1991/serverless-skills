@@ -38,11 +38,19 @@ async fn spawn(refresher: Option<Arc<Refresher>>) -> String {
 }
 
 async fn spawn_with(skills: Arc<Catalog>, refresher: Option<Arc<Refresher>>) -> String {
+    spawn_allowing(AllowedHosts::Any, skills, refresher).await
+}
+
+async fn spawn_allowing(
+    allowed_hosts: AllowedHosts,
+    skills: Arc<Catalog>,
+    refresher: Option<Arc<Refresher>>,
+) -> String {
     let app = build_router(
         skills,
         AppConfig {
             auth: Auth::Static(BearerToken::new(TOKEN.into()).unwrap()),
-            allowed_hosts: AllowedHosts::Any,
+            allowed_hosts,
             bundle: BundleConfig {
                 key: SigningKey::new(KEY.into()).unwrap(),
                 ttl_secs: NonZeroU64::new(300).unwrap(),
@@ -63,14 +71,28 @@ async fn call(base: &str, method: &str, uri: &str) -> Value {
 }
 
 async fn call_at(endpoint: &str, method: &str, uri: &str) -> Value {
+    send(endpoint, method, uri, "example.test", "https")
+        .await
+        .json()
+        .await
+        .unwrap()
+}
+
+async fn send(
+    endpoint: &str,
+    method: &str,
+    uri: &str,
+    host: &str,
+    proto: &str,
+) -> reqwest::Response {
     reqwest::Client::new()
         .post(endpoint)
         .header("Accept", "application/json, text/event-stream")
         .header("MCP-Protocol-Version", PROTOCOL)
         .header("Mcp-Method", method)
         .header("Mcp-Name", uri)
-        .header("Host", "example.test")
-        .header("X-Forwarded-Proto", "https")
+        .header("Host", host)
+        .header("X-Forwarded-Proto", proto)
         .bearer_auth(TOKEN)
         .json(&json!({
             "jsonrpc": "2.0", "id": 1, "method": method,
@@ -84,9 +106,6 @@ async fn call_at(endpoint: &str, method: &str, uri: &str) -> Value {
             },
         }))
         .send()
-        .await
-        .unwrap()
-        .json()
         .await
         .unwrap()
 }
@@ -153,6 +172,39 @@ fn unpack(gz: &[u8]) -> Vec<Entry> {
             }
         })
         .collect()
+}
+
+#[tokio::test]
+async fn shell_syntax_never_reaches_the_download_command() {
+    let endpoint = format!("{}/mcp", spawn(None).await);
+    for (host, proto) in [("a$(id).test", "https"), ("example.test", "$(id)https")] {
+        let resp = send(
+            &endpoint,
+            "resources/read",
+            "bundle://scripted",
+            host,
+            proto,
+        )
+        .await;
+        assert_eq!(resp.status(), 400, "{host} {proto}");
+        let body = resp.text().await.unwrap();
+        assert!(!body.contains("curl"), "{body}");
+    }
+}
+
+#[tokio::test]
+async fn routes_that_build_no_url_accept_any_host() {
+    let hosts = AllowedHosts::List(vec!["example.test".into()]);
+    let base = spawn_allowing(hosts, load_catalog(&fixtures()).unwrap(), None).await;
+    let exp = unix_now() + 60;
+    let sig = sign("scripted", exp);
+    for path in [
+        "/healthz",
+        "/version",
+        &format!("/bundle/scripted?exp={exp}&sig={sig}"),
+    ] {
+        assert_eq!(status(&format!("{base}{path}")).await, 200, "{path}");
+    }
 }
 
 #[tokio::test]

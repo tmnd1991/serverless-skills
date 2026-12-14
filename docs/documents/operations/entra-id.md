@@ -113,4 +113,6 @@ Then connect the client: see [Connect a client](../usage/connect-a-client.md#wit
   fetch starts no wait.
 - A failed fetch keeps the cached keys and logs a warning. It starts a 30 s wait: uncached `kid`s
   get `503`.
-- `<base>` is `X-Forwarded-Proto` (default `http`) plus `://` plus the `Host` header.
+- `<base>` is `X-Forwarded-Proto` (default `http`) plus `://` plus the `Host` header. A malformed value
+  gives `400` and a host outside `MCP_ALLOWED_HOSTS` gives `403`, before authentication
+  ([Host allowlist](maintenance.md#host-allowlist)).

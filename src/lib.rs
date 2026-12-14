@@ -26,7 +26,7 @@ pub use crate::bundle::{BundleConfig, SigningKey};
 pub use crate::catalog::Catalog;
 pub use crate::entra::EntraConfig;
 use crate::filter::{RequestFilter, Visible};
-use crate::http::base_url;
+use crate::http::{BaseUrl, require_base_url};
 pub use crate::refresh::{ArchiveConfig, MAX_ARCHIVES, RefreshConfig, Refresher};
 pub use crate::source::{BoxFuture, Discovery, Fetched, S3Prefix, S3Source, SkillSource};
 use crate::validate::Limits;
@@ -240,9 +240,11 @@ impl SkillServer {
             return None;
         }
         let parts = ctx.extensions.get::<axum::http::request::Parts>()?;
-        let text = self
-            .bundles
-            .command_doc(visible.snapshot(), &base_url(&parts.headers), name)?;
+        let text = self.bundles.command_doc(
+            visible.snapshot(),
+            parts.extensions.get::<BaseUrl>()?,
+            name,
+        )?;
         Some(ReadResourceResult::new(vec![
             ResourceContents::text(text, format!("bundle://{name}"))
                 .with_mime_type("text/markdown"),
@@ -273,7 +275,7 @@ fn log_use(ctx: &RequestContext<RoleServer>, visible: &Visible, method: &str, sk
     );
 }
 
-/// Which `Host` header values the MCP transport accepts.
+/// Which `Host` header values `/mcp` and the OAuth metadata accept.
 #[derive(Debug, Clone, Default)]
 pub enum AllowedHosts {
     /// rmcp's default: loopback only (`localhost`, `127.0.0.1`, `::1`).
@@ -311,7 +313,7 @@ impl AllowedHosts {
 pub struct AppConfig {
     /// How clients authenticate to `/mcp`.
     pub auth: Auth,
-    /// `Host` header values the MCP transport accepts.
+    /// `Host` header values `/mcp` and the OAuth metadata accept.
     pub allowed_hosts: AllowedHosts,
     /// How `/bundle` URLs are signed. Always on.
     pub bundle: BundleConfig,
@@ -355,6 +357,7 @@ pub fn build_router(
     transport.legacy_session_mode = false;
     transport.sse_keep_alive = None;
     transport.sse_retry = None;
+    let allowed_hosts = Arc::new(config.allowed_hosts.clone());
     let transport = match config.allowed_hosts {
         AllowedHosts::Loopback => transport,
         AllowedHosts::Any => transport.disable_allowed_hosts(),
@@ -376,8 +379,17 @@ pub fn build_router(
         protected = protected.route_layer(middleware::from_fn_with_state(refresher, refresh));
     }
     let gate = Arc::new(auth::Gate::new(config.auth)?);
-    let oauth = gate.entra().cloned().map(oauth::routes);
-    let protected = protected.route_layer(middleware::from_fn_with_state(gate, auth::require_auth));
+    let oauth = gate
+        .entra()
+        .cloned()
+        .map(|entra| oauth::routes(entra, allowed_hosts.clone()));
+    let protected = protected
+        .route_layer(middleware::from_fn_with_state(gate, auth::require_auth))
+        // Outside auth, whose `401` needs the URL.
+        .route_layer(middleware::from_fn_with_state(
+            allowed_hosts,
+            require_base_url,
+        ));
 
     let router = Router::new()
         .route("/healthz", get(|| async { "ok" }))

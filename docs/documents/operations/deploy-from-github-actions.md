@@ -34,6 +34,9 @@ Set it up before the first run:
 | `SKILLS_BUCKET` | `skills_bucket`; leave unset for the default name |
 | `ENTRA_TENANT_ID`, `ENTRA_CLIENT_ID`, `ENTRA_REQUIRED_ROLE`, `ENTRA_SCOPE` | The `entra_*` Terraform variables |
 
+`allowed_hosts` needs no variable: the script pins it to the Function URL host from the state
+(see [Host allowlist](maintenance.md#host-allowlist)).
+
 The deploy role cannot change IAM, change the skills bucket, or create and delete resources. A
 deploy that needs this fails with `AccessDenied`. Run `./scripts/deploy.sh --no-skills` from your
 workstation instead. The same applies to a secret rotation. The role cannot read

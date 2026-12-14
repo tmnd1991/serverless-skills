@@ -22,7 +22,7 @@ The server reads its configuration from environment variables.
 | `SKILLS_START_TIMEOUT_SECS` | `8` | S3 mode: how long a cold start waits for the tarballs. Keep it below the Lambda timeout: Terraform sets it to `timeout` - 4. See [Skills from S3](skills-from-s3.md). |
 | `SKILLS_MAX_MB` | 30% of memory | S3 mode: most MB of files all skills tarballs together may unpack to. Unset, it is 30% of `AWS_LAMBDA_FUNCTION_MEMORY_SIZE` (76 at 256 MB), or no limit outside Lambda. Must be above 0. See [Skill set size](skills-from-s3.md#skill-set-size). |
 | `PORT` | `8080` | Listen port. |
-| `MCP_ALLOWED_HOSTS` | loopback | `Host` header allowlist used by rmcp against DNS rebinding. Unset means `localhost`/`127.0.0.1`/`::1`, `*` means any host, or give a comma-separated list. |
+| `MCP_ALLOWED_HOSTS` | loopback | `Host` header allowlist for `/mcp` and the OAuth metadata. Unset means `localhost`/`127.0.0.1`/`::1`, `*` means any well-formed host, or give a comma-separated list. An entry without a port matches every port. See [Host allowlist](maintenance.md#host-allowlist). |
 | `RUST_LOG` | `info,rmcp=warn` | Log filter. Logs are JSON on stdout. |
 
 Set all four `ENTRA_*` vars or none. With only some set, the server refuses to start and names

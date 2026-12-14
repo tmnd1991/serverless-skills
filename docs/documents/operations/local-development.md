@@ -57,7 +57,7 @@ The modules in `src/` and the tests are listed in
 | `skills/` | Skills to serve (sample: `hello`) |
 | `lambda/bootstrap` | Lambda entry script: loads the secrets, then starts the server. Not used in local runs |
 | `scripts/build.sh` | `cargo lambda build --release --arm64` → `dist/` (`bootstrap`, `skills-server`, and `skills/` unless `--no-skills`) |
-| `scripts/deploy.sh` | `build.sh` + `terraform apply` (never uploads skills), then prints `/version` |
+| `scripts/deploy.sh` | `build.sh` + `terraform apply` with `allowed_hosts` pinned (never uploads skills), then prints `/version` |
 | `terraform/` | Lambda, IAM role, Function URL with its permissions, log group, secrets, optional skills bucket |
 | `terraform/bootstrap/` | One-time setup for CI: GitHub OIDC provider and deploy role, optional GitLab OIDC provider and skills publish role |
 | `site/` | GitHub Pages website (static, no build step), published by `.github/workflows/pages.yml` |

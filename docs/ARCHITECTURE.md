@@ -49,7 +49,8 @@ access token with a required app role, or both protect it. The skills come from 
   request.
 - **Writable disk is `/tmp` only.** S3 mode unpacks skills to `/tmp/skills`.
 - **Function URL host is unknown before creation.** The function cannot reference its own
-  hostname in its environment, so the Terraform variable `allowed_hosts` defaults to `*`. The code default is loopback.
+  hostname in its environment, so the Terraform variable `allowed_hosts` defaults to `*`, and
+  `scripts/deploy.sh` pins it from the state on later deploys. The code default is loopback.
 - **Runtime:** `provided.al2023`, arm64, 256 MB, 10 s timeout, 10 reserved concurrent executions (Terraform defaults).
 - **Development and builds use Nix** (`shell.nix`, loaded by `nix-shell` or direnv `.envrc`) to get a pinned toolchain. `scripts/build.sh` always runs in it.
 
@@ -164,7 +165,7 @@ Lambda runs.
 | `src/entra.rs` | `EntraConfig` (`issuer`, `jwks_url`, `authorize_url`, `token_url`, `client_id`, `required_role`, `scope`) and token validation: RS256 only, exact `iss` and `aud`, `exp`/`nbf` with 60 s leeway, required role in `roles`. JWKS cache with lazy fetch, one fetch at a time, and a wait after a refetch or a failed fetch. | Takes URLs, not a tenant ID (`main.rs` derives them). Knows nothing about MCP. |
 | `src/oauth.rs` | Open routes, mounted only with Entra: Protected Resource Metadata (RFC 9728), authorization-server metadata, `/oauth/authorize` redirect without `resource` and filtered `/oauth/token` forwarding (login grants and listed fields only). | Stateless: stores nothing, logs only the token response status. |
 | `src/bundle.rs` | `SigningKey` and `BundleConfig`, URL signing and checking, the open `/bundle/{name}` route and its `tar.gz`, the block appended to `SKILL.md` and the text of `bundle://<name>`. | Finds the skill set that serves the skill in the current snapshot and reads file bytes and permission bits from that skill set's directory; the catalog decides which files exist. |
-| `src/http.rs` | `base_url`: builds `<base>` from `X-Forwarded-Proto` (default `http`) and `Host`. | Shared by `lib.rs` and `oauth.rs`. |
+| `src/http.rs` | `BaseUrl`: `<base>`, parsed from `X-Forwarded-Proto` (default `http`) and `Host` and checked against `AllowedHosts`. The `require_base_url` middleware stores it in the request extensions, or answers `400` or `403`. | Only a `BaseUrl` may build a URL of this server. Used by `auth.rs`, `bundle.rs`, `lib.rs` and `oauth.rs`. |
 | `src/catalog.rs` | `Skillset` (one loaded archive: its rmcp `SkillCatalog`, manifest, member skills, directory), `Snapshot` (every loaded skill set, the pending archives, the routing of skill URIs) and `Catalog` (the current snapshot, swapped whole). | Knows nothing about HTTP, auth or S3. A snapshot is never changed after it is built. |
 | `src/keys.rs` | `NameKey`: NFKC and lowercase form of names and URIs, with path ancestry. | Comparison only. Messages print the original spelling. |
 | `src/skillset.rs` | Parses the optional `skillset.yaml` ([ADR 0003](documents/architecture/adr/0003-skill-set-manifest.md)) into a `Manifest`: `name`, `version` and `Members` (every skill, or the skills its `skills` globs allow). Deserializes into types that `build.rs` generates from `schemas/skillset.v1.schema.json`, which validate `manifestVersion`, `name` and `version`. Checks in Rust only what the generated types do not: a non-empty `skills` list and the glob syntax. | No manifest means every skill and no name. Chooses visibility only; it is not access control. |
@@ -175,15 +176,19 @@ Lambda runs.
 | `tests/http.rs` | Starts the real router on a random port. Checks open routes, static and Entra auth against a fake Entra server (JWKS and token endpoint), the OAuth routes, `skills/list`, `resources/read`, the filter, the skill set manifest, several skill sets with `@skillset`, and `/version` with a pending archive. Signs tokens with the test-only keys in `tests/fixtures/entra/`. | Uses the public library API only. |
 | `tests/bundle.rs` | Integration test of the signed bundle download and the `SKILL.md` block. | Uses the public library API only. |
 | `tests/bootstrap.rs` | Runs `lambda/bootstrap` against a fake Secrets Manager and a stub server. | Does not use the library. |
+| `tests/deploy.rs` | Runs `scripts/deploy.sh` with a stub build, `terraform` and `curl`. | Does not use the library. |
 | `tests/usage_log.rs` | Integration test of the `skill used` log line, in its own binary so no other test hits the callsite. | Uses the public library API only. |
 
-Middleware order on `/mcp`: `require_auth` runs first, then `refresh` (S3 mode with `SKILLS_REFRESH_SECS` > 0), then
-the rmcp `StreamableHttpService`. Requests that fail auth (`401`, `403`, `503`) never trigger S3 calls. Both
-middlewares are route layers, so they run only on `/mcp`.
+Middleware order on `/mcp`: `require_base_url` runs first, then `require_auth`, then `refresh` (S3 mode with `SKILLS_REFRESH_SECS` > 0), then
+the rmcp `StreamableHttpService`. Requests that fail auth (`401`, `403`, `503`) never trigger S3 calls. All
+are route layers. `require_base_url` also covers the three OAuth metadata paths, the others only `/mcp`.
 
 ```mermaid
 flowchart TD
-    req["POST /mcp"] --> st{"static token<br/>matches?"}
+    req["POST /mcp"] --> b{"Host and scheme<br/>valid, host allowed?"}
+    b -- malformed --> b400["400"]
+    b -- "not allowed" --> b403["403"]
+    b -- yes --> st{"static token<br/>matches?"}
     st -- yes --> ok["refresh, then rmcp"]
     st -- no --> en{"Entra<br/>configured?"}
     en -- no --> u1["401 Bearer"]
@@ -253,7 +258,7 @@ flowchart TB
 
 | Environment / Node | Containers Deployed | Notes |
 |---|---|---|
-| Maintainer workstation | Build toolchain, Terraform | `scripts/deploy.sh` runs `build.sh`, then `terraform apply`, then prints `/version`. It never uploads skills. |
+| Maintainer workstation | Build toolchain, Terraform | `scripts/deploy.sh` runs `build.sh`, then `terraform apply` with `allowed_hosts` pinned to the Function URL host, then prints `/version`. It never uploads skills. |
 | GitHub Actions (`deploy.yml`) | Build toolchain, Terraform | Runs `scripts/deploy.sh --no-skills` for `main` after approval in the `production` environment. Gets AWS credentials through OIDC. |
 | AWS Lambda (one function, default name `skills-server`) | LWA layer, `bootstrap`, `skills-server`, bundled `skills/` (bundled mode) | Zip built from `dist/`. `source_code_hash` redeploys on any binary or skill change. |
 | Lambda Function URL | — | `authorization_type = NONE`, plus the two resource-policy statements a public URL needs (`lambda:InvokeFunctionUrl`, `lambda:InvokeFunction` via URL). |
@@ -333,9 +338,12 @@ flowchart TB
   field, such as `client_secret`. A missing `grant_type` gets `400` `{"error":"invalid_request"}`.
   Any other grant gets `400` `{"error":"unsupported_grant_type"}`. Neither calls Entra. The token
   route accepts at most 16 KiB and logs only the response status of Entra. It has no rate limit
-  (R12). Advertised URLs come from the request `Host`; token validation does not depend on them.
-- **DNS rebinding:** rmcp checks the `Host` header against `MCP_ALLOWED_HOSTS`. Default on
-  Lambda is `*`; it can be pinned to the Function URL host after the first apply.
+  (R12). Advertised URLs come from the validated request `Host`; token validation does not depend on
+  them.
+- **Host and scheme:** `/mcp` and the OAuth metadata accept only `http` or `https` in
+  `X-Forwarded-Proto`, and a plain host from `MCP_ALLOWED_HOSTS`. The bundle download command holds
+  this URL, so a raw header value would be shell injection on the agent's machine. `/healthz` is
+  not checked: the Lambda Web Adapter calls it with a local host. rmcp checks `Host` on `/mcp` again.
 - **IAM:** the role has `AWSLambdaBasicExecutionRole` and `secretsmanager:GetSecretValue` on the
   two secrets. S3 mode adds `s3:GetObject` on the
   single tarball key.
@@ -401,7 +409,7 @@ revised decisions as ADRs with the `lab-architecture-decision-records` skill.
 | D6 | Request-driven S3 refresh with a bounded wait | Accepted | Lambda freezes between invocations, so timers do not work; an idle function makes no S3 calls. |
 | D7 | Per-client `?skills=` filter: `@skillset` and skill globs add, `!` subtracts | Accepted | Lets each project choose its skills from one endpoint (PR #2). Tokens became additive in issue #43, so `@lab,simplify,glab` is a skill set plus two skills. Not access control. |
 | D8 | Nix-based build (`shell.nix`) | Accepted | Pinned cross-compile toolchain (cargo-lambda, Zig, rustup) for arm64 (commit `76abbe1`). |
-| D9 | `MCP_ALLOWED_HOSTS = *` by default on Lambda | Accepted | The Function URL host is known only after the function exists; the token is the access control. |
+| D9 | `MCP_ALLOWED_HOSTS` is `*` on the first apply; `scripts/deploy.sh` pins it on later ones | Accepted | The Function URL host is known only after the function exists, and then it is in the Terraform state. |
 | D10 | Skill files reach the client through a signed bundle URL served from `bundle://<name>`; `SKILL.md` gets a fixed pointer to it | Accepted | No client writes MCP resources to disk and the shell holds no token: [ADR 0002](documents/architecture/adr/0002-skill-files-via-signed-bundle-url.md). |
 | D11 | An optional `skillset.yaml` at the skills root names and versions the skill set and may narrow its skills with globs | Accepted | The publisher, not each client, decides which skills a root serves: [ADR 0003](documents/architecture/adr/0003-skill-set-manifest.md). |
 | D12 | Several archives, each one skill set; no skill may be served by two of them; archives that cannot be fetched at cold start stay pending | Accepted | One tarball per team or purpose, checked as a whole before it is served: [ADR 0005](documents/architecture/adr/0005-several-skill-archives.md). |
@@ -414,7 +422,7 @@ revised decisions as ADRs with the `lab-architecture-decision-records` skill.
 |---|---|---|---|---|
 | R1 | Risk | The Terraform state is in S3. Lost state loses the deployment's tracking. The state no longer holds the bearer token or the bundle signing key, but state versions from before the move to Secrets Manager hold the retired values in clear text. | <!-- TODO(owner) --> | The state bucket is private, encrypted and versioned, and the backend locks the state. The move replaced both secrets, so the old values no longer work. |
 | R2 | Risk | The static token is shared by all its clients. It has no per-client identity, revocation or audit. A leak exposes every skill until rotation. Terraform always sets it, also with Entra configured. | <!-- TODO(owner) --> | Use Entra ID for per-user identity and role-based revocation ([Entra ID](documents/operations/entra-id.md)). Rotate the static token with `-replace=aws_secretsmanager_secret_version.bearer`. |
-| R3 | Risk | Terraform sets `MCP_ALLOWED_HOSTS` to `*` by default, which disables the rmcp DNS-rebinding check. | <!-- TODO(owner) --> | Pin `allowed_hosts` to the Function URL host after the first apply ([Host allowlist](documents/operations/maintenance.md#host-allowlist)). |
+| R3 | Risk | `MCP_ALLOWED_HOSTS` is `*` after the first apply, and after a plain `terraform apply` without `allowed_hosts` in `terraform.tfvars`. Any well-formed `Host` is then accepted, so a forged one puts another host in the bundle download command and the OAuth metadata. | <!-- TODO(owner) --> | `scripts/deploy.sh` pins `allowed_hosts` to the Function URL host from the second deploy on ([Host allowlist](documents/operations/maintenance.md#host-allowlist)). |
 | R4 | Risk | S3 mode: cold starts fail until a tarball is published (with several, until at least one is), and whenever S3 is unreachable at cold start. With several tarballs, one that is missing stays pending: its skills are absent until a refresh finds it. Accepted: each failing request costs a cold start, and the first request after the tarball appears recovers (§ 6.3). | <!-- TODO(owner) --> | Publish the tarball right after the first apply. |
 | R8 | Risk | The whole skill tree is held in memory, twice during a refresh. At 256 MB this fits about 76 MB of skill files. `SKILLS_MAX_MB` covers all tarballs together. A larger set is refused: warm instances keep the old skills, cold starts fail. | <!-- TODO(owner) --> | `SKILLS_MAX_MB` bounds the unpacked size (default 30% of `memory_size`). Raise `memory_size` for larger skill sets. rmcp skips skills over its per-skill file/byte limits. |
 | R9 | Risk | The Entra login depends on current Claude Code and Entra behaviour, verified with Claude Code 2.1.332 (docs/facts/claude-code/, docs/facts/entra-id/). A client that starts to check the metadata `issuer` against the token `iss`, or other changes, can break the pass-through. | <!-- TODO(owner) --> | Behaviour pinned in KB facts with the Claude Code version. The static token keeps working. |

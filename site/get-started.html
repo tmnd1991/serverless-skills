@@ -357,9 +357,9 @@ terraform apply -replace=aws_secretsmanager_secret_version.bundle_key   # new si
           </div>
           <p>Rotate from a workstation with admin credentials. The GitHub Actions deploy role cannot write secrets.</p>
           <h3>Pin the host allowlist</h3>
-          <p>The Function URL host exists only after the first apply, so <code>allowed_hosts</code> defaults to <code>*</code> and the token is the access control. To pin it afterwards:</p>
+          <p><code>./scripts/deploy.sh</code> pins <code>allowed_hosts</code> to the Function URL host. That host exists only after the first apply, so the first deploy accepts any host: deploy again to pin it. To accept a custom domain too, set the full list in <code>terraform.tfvars</code>:</p>
           <div class="code">
-            <pre><code data-lang="sh" data-wrap>terraform apply -var "allowed_hosts=$(terraform output -raw function_url | sed -E 's#https://([^/]+)/#\1#')"</code></pre>
+            <pre><code data-lang="hcl" data-wrap>allowed_hosts = "abc123.lambda-url.eu-west-1.on.aws,skills.example.com"</code></pre>
           </div>
           <h3>Count skill use</h3>
           <p>Each <code>skills/get</code> call and each <code>resources/read</code> of a <code>SKILL.md</code> logs one <code>skill used</code> line. With Entra ID it includes the <code>oid</code> and <code>preferred_username</code> claims, so the log group holds personal data. Query <code>/aws/lambda/&lt;function_name&gt;</code> in CloudWatch Logs Insights:</p>
@@ -398,7 +398,7 @@ terraform apply -replace=aws_secretsmanager_secret_version.bundle_key   # new si
                 <tr><td><code>SKILLS_FETCH_TIMEOUT_SECS</code></td><td><code>5</code></td><td>S3 mode: connect and read timeout. A whole refresh is capped at twice this.</td></tr>
                 <tr><td><code>SKILLS_MAX_MB</code></td><td>30% of memory</td><td>S3 mode: most MB of files all tarballs together may unpack to. No limit outside Lambda.</td></tr>
                 <tr><td><code>PORT</code></td><td><code>8080</code></td><td>Listen port.</td></tr>
-                <tr><td><code>MCP_ALLOWED_HOSTS</code></td><td>loopback</td><td><code>Host</code> header allowlist against DNS rebinding. <code>*</code> means any host, or give a comma-separated list.</td></tr>
+                <tr><td><code>MCP_ALLOWED_HOSTS</code></td><td>loopback</td><td><code>Host</code> header allowlist for <code>/mcp</code> and the OAuth metadata. <code>*</code> means any well-formed host, or give a comma-separated list.</td></tr>
                 <tr><td><code>RUST_LOG</code></td><td><code>info,rmcp=warn</code></td><td>Log filter. Logs are JSON on stdout.</td></tr>
               </tbody>
             </table>

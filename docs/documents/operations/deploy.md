@@ -32,6 +32,8 @@ terraform apply
 
 Afterwards, `./scripts/deploy.sh` builds and applies in one step: add `--no-skills` in S3 mode,
 and put any `terraform apply` arguments after it. It never uploads skills to S3.
+It also pins `allowed_hosts` to the Function URL host, so run it once after the first apply
+(see [Host allowlist](maintenance.md#host-allowlist)).
 
 Terraform zips `dist/` with `archive_file`. `source_code_hash` makes any change to the binary
 or the bundled skills redeploy the function.

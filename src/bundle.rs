@@ -24,7 +24,10 @@ use rmcp::model::{Skill, SkillResources};
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
 
-use crate::catalog::{Catalog, Skillset, Snapshot};
+use crate::{
+    catalog::{Catalog, Skillset, Snapshot},
+    http::BaseUrl,
+};
 
 /// Shortest accepted signing key.
 const MIN_KEY_BYTES: usize = 32;
@@ -158,7 +161,7 @@ impl Bundles {
     pub(crate) fn command_doc(
         &self,
         snapshot: &Snapshot,
-        base: &str,
+        base: &BaseUrl,
         name: &str,
     ) -> Option<String> {
         match self.download_advice(snapshot, name)? {

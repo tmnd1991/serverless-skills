@@ -8,16 +8,21 @@
 use std::sync::Arc;
 
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     body::Bytes,
     extract::{DefaultBodyLimit, RawQuery, State},
-    http::{HeaderMap, StatusCode, header},
+    http::{StatusCode, header},
+    middleware,
     response::{IntoResponse, Response},
     routing::{get, post},
 };
 use serde_json::{Value, json};
 
-use crate::{entra::Entra, http::base_url};
+use crate::{
+    AllowedHosts,
+    entra::Entra,
+    http::{BaseUrl, require_base_url},
+};
 
 /// Largest accepted `/oauth/token` request body.
 const TOKEN_BODY_LIMIT: usize = 16 * 1024;
@@ -39,7 +44,7 @@ const TOKEN_FIELDS: [&str; 7] = [
 /// Protected Resource Metadata path for `/mcp` (RFC 9728).
 const RESOURCE_METADATA_PATH: &str = "/.well-known/oauth-protected-resource/mcp";
 
-pub(crate) fn routes(entra: Arc<Entra>) -> Router {
+pub(crate) fn routes(entra: Arc<Entra>, allowed_hosts: Arc<AllowedHosts>) -> Router {
     Router::new()
         .route(RESOURCE_METADATA_PATH, get(protected_resource))
         .route(
@@ -50,6 +55,11 @@ pub(crate) fn routes(entra: Arc<Entra>) -> Router {
             "/.well-known/oauth-authorization-server",
             get(authorization_server),
         )
+        // Covers only the routes above: the ones below build no URL of this server.
+        .route_layer(middleware::from_fn_with_state(
+            allowed_hosts,
+            require_base_url,
+        ))
         .route("/oauth/authorize", get(authorize))
         .route(
             "/oauth/token",
@@ -59,24 +69,28 @@ pub(crate) fn routes(entra: Arc<Entra>) -> Router {
 }
 
 /// Where a `401` on `/mcp` points the client.
-pub(crate) fn resource_metadata_url(headers: &HeaderMap) -> String {
-    format!("{}{RESOURCE_METADATA_PATH}", base_url(headers))
+pub(crate) fn resource_metadata_url(base: &BaseUrl) -> String {
+    format!("{base}{RESOURCE_METADATA_PATH}")
 }
 
-async fn protected_resource(State(entra): State<Arc<Entra>>, headers: HeaderMap) -> Json<Value> {
-    let base = base_url(&headers);
+async fn protected_resource(
+    State(entra): State<Arc<Entra>>,
+    Extension(base): Extension<BaseUrl>,
+) -> Json<Value> {
     Json(json!({
         "resource": format!("{base}/mcp"),
-        "authorization_servers": [base],
+        "authorization_servers": [base.to_string()],
         "scopes_supported": scopes(&entra.config().scope),
         "bearer_methods_supported": ["header"],
     }))
 }
 
-async fn authorization_server(State(entra): State<Arc<Entra>>, headers: HeaderMap) -> Json<Value> {
-    let base = base_url(&headers);
+async fn authorization_server(
+    State(entra): State<Arc<Entra>>,
+    Extension(base): Extension<BaseUrl>,
+) -> Json<Value> {
     Json(json!({
-        "issuer": base,
+        "issuer": base.to_string(),
         "authorization_endpoint": format!("{base}/oauth/authorize"),
         "token_endpoint": format!("{base}/oauth/token"),
         "response_types_supported": ["code"],

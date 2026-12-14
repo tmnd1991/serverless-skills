@@ -51,7 +51,7 @@ async fn spawn_with(skills: Arc<Catalog>, auth: Auth, refresher: Option<Arc<Refr
         skills,
         AppConfig {
             auth,
-            allowed_hosts: AllowedHosts::Loopback,
+            allowed_hosts: AllowedHosts::List(vec!["127.0.0.1".into(), "example.test".into()]),
             bundle: BundleConfig {
                 key: SigningKey::new("k".repeat(32)).unwrap(),
                 ttl_secs: NonZeroU64::new(300).unwrap(),
@@ -704,8 +704,11 @@ async fn list_status(base: &str, token: &str) -> u16 {
 }
 
 fn on_example_test(req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-    req.header("Host", "example.test")
-        .header("X-Forwarded-Proto", "https")
+    behind_proxy(req, "example.test", "https")
+}
+
+fn behind_proxy(req: reqwest::RequestBuilder, host: &str, proto: &str) -> reqwest::RequestBuilder {
+    req.header("Host", host).header("X-Forwarded-Proto", proto)
 }
 
 #[tokio::test]
@@ -792,6 +795,46 @@ async fn unauthorized_points_to_resource_metadata() {
         resp.headers()["www-authenticate"],
         r#"Bearer resource_metadata="https://example.test/.well-known/oauth-protected-resource/mcp""#
     );
+}
+
+#[tokio::test]
+async fn challenge_carries_only_a_validated_url() {
+    let (_entra, base) = spawn_both().await;
+    let client = reqwest::Client::new();
+    for (host, proto, status) in [
+        ("evil.test", "https", 403),
+        ("example.test", "x\"y", 400),
+        ("example.test", "https", 401),
+    ] {
+        let req = mcp_request(&client, &base, "skills/list", None, json!({}));
+        let resp = behind_proxy(req, host, proto).send().await.unwrap();
+        assert_eq!(resp.status(), status, "{host} {proto}");
+        let challenged = resp.headers().contains_key("www-authenticate");
+        assert_eq!(challenged, status == 401, "{host} {proto}");
+    }
+}
+
+#[tokio::test]
+async fn oauth_metadata_respects_the_allowlist() {
+    let (_entra, base) = spawn_both().await;
+    let client = reqwest::Client::new();
+    for path in [
+        "/.well-known/oauth-protected-resource/mcp",
+        "/.well-known/oauth-protected-resource",
+        "/.well-known/oauth-authorization-server",
+    ] {
+        for (host, status) in [
+            ("evil.test", 403),
+            ("a$(id).test", 400),
+            ("example.test", 200),
+        ] {
+            let req = client.get(format!("{base}{path}"));
+            let resp = behind_proxy(req, host, "https").send().await.unwrap();
+            assert_eq!(resp.status(), status, "{path} {host}");
+            let has_url = resp.text().await.unwrap().contains("https://");
+            assert_eq!(has_url, status == 200, "{path} {host}");
+        }
+    }
 }
 
 #[tokio::test]

@@ -3,8 +3,9 @@
 use std::{fmt, sync::Arc};
 
 use axum::{
+    Extension,
     extract::{Request, State},
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    http::{HeaderValue, StatusCode, header},
     middleware::Next,
     response::{IntoResponse, Response},
 };
@@ -12,6 +13,7 @@ use subtle::ConstantTimeEq;
 
 use crate::{
     entra::{Entra, EntraConfig, EntraUser, Verdict},
+    http::BaseUrl,
     oauth,
 };
 
@@ -98,6 +100,7 @@ impl Gate {
 /// Middleware: accept the static token, else a valid Entra token with the role.
 pub(crate) async fn require_auth(
     State(gate): State<Arc<Gate>>,
+    Extension(base): Extension<BaseUrl>,
     mut req: Request,
     next: Next,
 ) -> Response {
@@ -124,7 +127,7 @@ pub(crate) async fn require_auth(
         return challenge(StatusCode::UNAUTHORIZED, HeaderValue::from_static("Bearer"));
     };
     let Some(p) = presented else {
-        return unauthorized(req.headers());
+        return unauthorized(&base);
     };
     match entra.verify(&p).await {
         Verdict::Valid(user) => {
@@ -135,16 +138,16 @@ pub(crate) async fn require_auth(
             StatusCode::FORBIDDEN,
             HeaderValue::from_static("Bearer error=\"insufficient_scope\""),
         ),
-        Verdict::Invalid => unauthorized(req.headers()),
+        Verdict::Invalid => unauthorized(&base),
         Verdict::Unavailable => StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
 }
 
 /// `401` that points Entra clients to the Protected Resource Metadata.
-fn unauthorized(headers: &HeaderMap) -> Response {
-    let url = oauth::resource_metadata_url(headers);
+fn unauthorized(base: &BaseUrl) -> Response {
+    let url = oauth::resource_metadata_url(base);
     let value = HeaderValue::try_from(format!("Bearer resource_metadata=\"{url}\""))
-        .expect("built from header values that passed to_str()");
+        .expect("a base URL is plain ASCII");
     challenge(StatusCode::UNAUTHORIZED, value)
 }
 
