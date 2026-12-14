@@ -43,7 +43,9 @@ Agents run `cargo` and `scripts/check*.sh` as `nix-shell --run '<command>'`, unl
 
 `scripts/check-full.sh` does not build the Lambda artifact. To check it, run `scripts/build.sh`.
 
-CI: `.github/workflows/check.yml` runs `nix-shell --run scripts/check-full.sh` on every pull request and on each push to `main`.
+CI: `.github/workflows/check.yml` runs `nix-shell --run scripts/check-full.sh` on pull requests.
+If no file that the gates read has changed, for example in a docs-only pull request, the job passes without running them.
+When the gates start to read a new path, add it to the list in `check.yml`.
 It installs the latest terraform 1.x with `hashicorp/setup-terraform`. Run the gates locally before you push.
 
 ---

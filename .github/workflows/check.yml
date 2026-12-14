@@ -1,12 +1,13 @@
 # Runs every quality gate (scripts/check-full.sh) in the pinned nix toolchain.
 # terraform is not in shell.nix; setup-terraform puts it on the host PATH,
 # which the non-pure nix-shell keeps.
+# When no file that the gates read has changed, the job passes without running them.
+# Not an `on: paths` filter: main requires the check-full status, and a skipped
+# workflow never reports it.
 name: Check
 
 on:
   pull_request:
-  push:
-    branches: [main]
 
 permissions:
   contents: read
@@ -16,11 +17,24 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          # HEAD is the merge commit of the pull request, HEAD^1 its base.
+          fetch-depth: 2
+      - id: changes
+        run: |
+          # The files that scripts/check-full.sh reads. If git fails, the gates run.
+          if git diff --quiet HEAD^1 HEAD -- src tests skills schemas scripts terraform \
+            build.rs shell.nix '*.toml' Cargo.lock .github/workflows/check.yml
+          then echo "run=false" >> "$GITHUB_OUTPUT"
+          else echo "run=true" >> "$GITHUB_OUTPUT"; fi
       - uses: cachix/install-nix-action@v32
+        if: steps.changes.outputs.run == 'true'
       - uses: hashicorp/setup-terraform@v4
+        if: steps.changes.outputs.run == 'true'
         with:
           # Latest 1.x release; terraform/versions.tf requires >= 1.10.
           terraform_version: "<2.0.0"
           # The wrapper only exposes step outputs; the script needs the plain binary.
           terraform_wrapper: false
       - run: nix-shell --run scripts/check-full.sh
+        if: steps.changes.outputs.run == 'true'
