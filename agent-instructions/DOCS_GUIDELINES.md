@@ -27,10 +27,12 @@ Use a dedicated subagent for docs.
 
 | Path | Content |
 |---|---|
-| `README.md` | User-facing entry point: what the server does, how to build, test and deploy it. |
+| `README.md` | Entry point only: what the server does, a quick start, and links to the website and the docs. Maximum 80 lines. Put new detail in a `docs/documents/` page, not here. |
 | `docs/ARCHITECTURE.md` | System structure, boundaries and contracts. |
-| `site/` | GitHub Pages website: static HTML, CSS and JS, no build step. `.github/workflows/pages.yml` publishes it on push to `main`. It restates README facts: update it in the same pull request when they change. |
+| `site/` | GitHub Pages website: static HTML, CSS and JS, no build step. `.github/workflows/pages.yml` publishes it on push to `main`. It restates facts from `docs/documents/`: update it in the same pull request when they change. |
 | `docs/documents/` | Document corpora. Index: [docs/documents/README.md](../docs/documents/README.md). |
+| `docs/documents/usage/` | For skill publishers and client users: skills, skill sets, filters, client setup. |
+| `docs/documents/operations/` | For maintainers: configuration, local development, deploy, S3 skills, Entra ID, maintenance. |
 | `docs/facts/` | Verified hard facts. Index: [docs/facts/README.md](../docs/facts/README.md). |
 | `backlog/` | Plans from lab-plan-change (`YYYY-MM-DD-<slug>.md`). Done plans move to `backlog/done/`. Create both on first use (`mkdir -p`). |
 | `docs/documents/architecture/adr/` | Architecture Decision Records. Create the directory only after approval. |

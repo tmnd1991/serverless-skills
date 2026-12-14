@@ -1,6 +1,7 @@
 # Deploys main to AWS with scripts/deploy.sh (S3 mode: skills are not uploaded).
 # The job waits for approval in the "production" environment, then gets
-# short-lived AWS credentials through OIDC. Setup: README, Deploy from GitHub Actions.
+# short-lived AWS credentials through OIDC. Setup:
+# docs/documents/operations/deploy-from-github-actions.md
 name: Deploy
 
 on:

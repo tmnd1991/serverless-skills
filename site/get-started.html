@@ -306,7 +306,7 @@ rm -f skills.tar.gz</code></pre>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></svg>
             <p>Do not stream <code>tar</code> into <code>aws s3 cp</code>: if <code>tar</code> fails midway, a truncated tarball can replace the good one.</p>
           </div>
-          <p>For GitLab, <code>terraform/bootstrap/</code> creates an OIDC role that only the <code>main</code> branch of your skills project can use. See <a href="https://github.com/tmnd1991/serverless-skills/blob/main/README.md#publish-from-gitlab">Publish from GitLab</a>.</p>
+          <p>For GitLab, <code>terraform/bootstrap/</code> creates an OIDC role that only the <code>main</code> branch of your skills project can use. See <a href="https://github.com/tmnd1991/serverless-skills/blob/main/docs/documents/operations/publish-from-gitlab.md">Publish from GitLab</a>.</p>
         </section>
 
         <section class="step" id="entra" aria-labelledby="entra-title">
@@ -349,7 +349,7 @@ entra_scope         = "api://&lt;api client id&gt;/skills.read"</code></pre>
         <section class="step" id="operate" aria-labelledby="operate-title">
           <div class="step__head"><span class="step__num" aria-hidden="true">8</span><h2 id="operate-title">Run it day to day</h2></div>
           <h3>Deploy from GitHub Actions</h3>
-          <p><code>.github/workflows/deploy.yml</code> runs <code>./scripts/deploy.sh --no-skills</code> on every push to <code>main</code>, after a reviewer approves. It gets short-lived AWS credentials through OIDC, so GitHub stores no AWS keys. <code>terraform/bootstrap/</code> creates the OIDC provider and the deploy role once. Follow <a href="https://github.com/tmnd1991/serverless-skills/blob/main/README.md#deploy-from-github-actions">Deploy from GitHub Actions</a> to set it up.</p>
+          <p><code>.github/workflows/deploy.yml</code> runs <code>./scripts/deploy.sh --no-skills</code> on every push to <code>main</code>, after a reviewer approves. It gets short-lived AWS credentials through OIDC, so GitHub stores no AWS keys. <code>terraform/bootstrap/</code> creates the OIDC provider and the deploy role once. Follow <a href="https://github.com/tmnd1991/serverless-skills/blob/main/docs/documents/operations/deploy-from-github-actions.md">Deploy from GitHub Actions</a> to set it up.</p>
           <h3>Rotate secrets</h3>
           <div class="code">
             <pre><code data-lang="sh">terraform apply -replace=random_password.bearer       # new bearer token

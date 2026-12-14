@@ -17,7 +17,7 @@
   a hint outside nix. `scripts/check-full.sh` stops if `cargo-deny` or `cargo-machete` is missing.
   On macOS, `cargo test` outside nix fails to link (`library not found for -liconv`).
 - Local run: set `MCP_BEARER_TOKEN` and `BUNDLE_SIGNING_KEY` (at least 32 bytes), then `cargo run` inside
-  the nix shell. See README.md § Local development.
+  the nix shell. See [Local development](../docs/documents/operations/local-development.md).
 - Lambda build: `scripts/build.sh`. It always re-runs itself in `nix-shell --pure`, so the artifact comes
   from the pinned toolchain.
 - Terraform gates: a `terraform` binary on `PATH`. No AWS credentials are needed.
@@ -75,7 +75,7 @@ Test levels and where they live:
 - Integration: one file per area in `tests/` (for example `tests/http.rs`).
   Uses only the public API of the `skills_server` crate.
   Starts the real router on a random loopback port and calls it with `reqwest`.
-- System: none in the repository. The deployed Lambda is checked by hand (README.md § Test the deployment).
+- System: none in the repository. The deployed Lambda is checked by hand ([Test the deployment](../docs/documents/operations/deploy.md#test-the-deployment)).
 
 Rules:
 

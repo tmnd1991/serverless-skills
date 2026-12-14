@@ -174,7 +174,8 @@ variable "entra_tenant_id" {
   description = <<-EOT
     Entra ID: tenant GUID. Set all four entra_* variables to accept Entra
     access tokens on /mcp in addition to the bearer token; leave all null to
-    disable. The app registration is created outside Terraform (README).
+    disable. The app registration is created outside Terraform
+    (docs/documents/operations/entra-id.md).
   EOT
   type        = string
   default     = null

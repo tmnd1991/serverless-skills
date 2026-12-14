@@ -81,7 +81,8 @@ without `resource`
 - New runtime dependencies: `jsonwebtoken` (`aws_lc_rs` backend), `reqwest` (rustls), `serde`,
   `serde_json`. Binary size and cold start grow.
   <!-- TODO(owner): record the `dist/bootstrap` size before and after (plan risk table). -->
-- Hand-made app registrations are easy to misconfigure. README § Entra ID lists the steps.
+- Hand-made app registrations are easy to misconfigure. [Entra ID](../../operations/entra-id.md) lists
+  the steps.
 
 ### Risks
 - The login depends on current Claude Code and Entra behaviour. A client that checks the metadata

@@ -3,7 +3,7 @@
 Verified behaviour of AWS Lambda and its Function URL as the host of the skills-server.
 
 Belongs here: how the Function URL, the Lambda Web Adapter or the runtime change requests and responses.
-Does not belong here: MCP client behaviour (`../claude-code/`), Entra ID behaviour (`../entra-id/`), deploy steps (README.md).
+Does not belong here: MCP client behaviour (`../claude-code/`), Entra ID behaviour (`../entra-id/`), deploy steps (`../../documents/operations/deploy.md`).
 
 ## Notes
 

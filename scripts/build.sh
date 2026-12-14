@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build the Lambda artifact: dist/bootstrap + dist/skills/.
-# Pass --no-skills to leave skills out (S3 mode: see README, Skills from S3).
+# Pass --no-skills to leave skills out (S3 mode: see docs/documents/operations/skills-from-s3.md).
 # Tools (cargo-lambda, Zig, rustup) come from shell.nix: the script re-runs
 # itself inside nix-shell unless it is already in one.
 set -euo pipefail

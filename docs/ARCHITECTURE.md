@@ -81,11 +81,11 @@ flowchart LR
 
 | Name | Type | Description |
 |---|---|---|
-| MCP client | System | Any client that speaks MCP Streamable HTTP at protocol `2026-07-28`, for example Claude Code (README § Use it from a project). It sends a static or an Entra bearer token and can choose its skills with `?skills=`. With Entra, it discovers the login from the server metadata and runs the OAuth authorization code flow (PKCE `S256`) through the server pass-through. |
+| MCP client | System | Any client that speaks MCP Streamable HTTP at protocol `2026-07-28`, for example Claude Code ([Connect a client](documents/usage/connect-a-client.md)). It sends a static or an Entra bearer token and can choose its skills with `?skills=`. With Entra, it discovers the login from the server metadata and runs the OAuth authorization code flow (PKCE `S256`) through the server pass-through. |
 | User | Person | With Entra: logs in to Entra in the browser that the MCP client opens. Needs the app role `ENTRA_REQUIRED_ROLE`. |
-| Microsoft Entra ID | System | Optional. Issues the v2 access tokens and publishes the signing keys (JWKS). The app registrations are created outside Terraform (README § Entra ID). |
+| Microsoft Entra ID | System | Optional. Issues the v2 access tokens and publishes the signing keys (JWKS). The app registrations are created outside Terraform ([Entra ID](documents/operations/entra-id.md)). |
 | Maintainer | Person | Builds the artifact, runs Terraform, rotates the token and publishes skills. |
-| Skills repo CI | System | Optional. A pipeline in a separate skills repo that uploads the tarball to S3 (README examples use GitHub Actions and GitLab). For GitLab, `terraform/bootstrap/` can create the OIDC provider and the publish role. |
+| Skills repo CI | System | Optional. A pipeline in a separate skills repo that uploads the tarball to S3 (examples: [GitHub Actions](documents/operations/skills-from-s3.md#publish-from-ci), [GitLab](documents/operations/publish-from-gitlab.md)). For GitLab, `terraform/bootstrap/` can create the OIDC provider and the publish role. |
 | Amazon S3 | System | Holds the versioned skills tarball in S3 mode. |
 | Amazon CloudWatch Logs | System | Receives the function logs (14-day retention). |
 
@@ -146,6 +146,7 @@ Lambda runs.
 
 | Module | Responsibility | Boundaries |
 |---|---|---|
+| `build.rs` | Generates the Rust types of `skillset.yaml` from its JSON Schema with typify. | Build time only. |
 | `src/main.rs` | Reads env vars, builds `Auth` (fails on no mechanism or a partial `ENTRA_*` set), derives the Entra URLs from `ENTRA_TENANT_ID`, picks bundled or S3 mode and one or several archives (`SKILLS_*_URI(S)`, `SKILLS_DIR(S)`), loads the catalog once, serves on `0.0.0.0:$PORT`, handles SIGTERM/Ctrl-C. | The only place that reads env vars, except AWS region and credentials, which `S3Source::sdk_config` resolves through `aws_config` once for all archives. No request logic. |
 | `src/lib.rs` | `SkillServer` (rmcp `ServerHandler`), `build_router` (routes, transport config, middleware, `/version`), `load_catalog` and `load_catalogs` (directories), `AllowedHosts`, `AppConfig` (`auth: Auth`, `allowed_hosts`, `bundle: BundleConfig`), `GIT_SHA`. Re-exports `ArchiveConfig`, `Auth`, `BearerToken`, `BoxFuture`, `BundleConfig`, `Catalog`, `EntraConfig`, `Discovery`, `Fetched`, `MAX_ARCHIVES`, `RefreshConfig`, `Refresher`, `S3Prefix`, `S3Source`, `SigningKey` and `SkillSource`. | Owns the HTTP and MCP contract. Each request takes one snapshot of the catalog and reads only from it. Depends on `auth`, `bundle`, `catalog`, `entra`, `filter`, `http`, `keys`, `oauth`, `refresh`, `skillset`, `source` and `validate`, which are private modules. |
 | `src/auth.rs` | `BearerToken` newtype (non-empty, `Debug` prints `[REDACTED]`), the `Auth` enum (`Static`, `Entra`, `Both`) and the `require_auth` middleware: static token first (constant-time compare), then Entra. Maps outcomes to `401`, `403` and `503`. | Knows nothing about MCP or skills. |
@@ -161,6 +162,8 @@ Lambda runs.
 | `src/refresh.rs` | `Refresher`: cold start (`start`, or `discover` to list the archives first and again before each refresh) and request-driven refresh. Slots that are never reused. Fetches all archives in parallel, builds the next snapshot, validates it, swaps it in. Pending archives, rejected versions, per-archive ETags. `RefreshConfig`, `ArchiveConfig`. | Uses `SkillSource` only. Takes the ETag from the loaded skill set, so a rejected version is never recorded. |
 | `src/source.rs` | `SkillSource` trait (`id`, `fetch(etag, dest, max_bytes)`), `Fetched` and `S3Source`. `Discovery` trait (`id`, `list(limit)`) and `S3Prefix`, which lists `*.tar.gz` directly under a prefix. Unpacks the S3 response stream safely into the directory it is given (no tarball on disk). Refuses a tarball whose regular files exceed the byte budget. | Extension point for new skill sources. Knows nothing about MCP, skill sets or where the directory lives. |
 | `tests/http.rs` | Starts the real router on a random port. Checks open routes, static and Entra auth against a fake Entra server (JWKS and token endpoint), the OAuth routes, `skills/list`, `resources/read`, the filter, the skill set manifest, several skill sets with `@skillset`, and `/version` with a pending archive. Signs tokens with the test-only keys in `tests/fixtures/entra/`. | Uses the public library API only. |
+| `tests/bundle.rs` | Integration test of the signed bundle download and the `SKILL.md` block. | Uses the public library API only. |
+| `tests/usage_log.rs` | Integration test of the `skill used` log line, in its own binary so no other test hits the callsite. | Uses the public library API only. |
 
 Middleware order on `/mcp`: `require_auth` runs first, then `refresh` (S3 mode with `SKILLS_REFRESH_SECS` > 0), then
 the rmcp `StreamableHttpService`. Requests that fail auth (`401`, `403`, `503`) never trigger S3 calls. Both
@@ -288,7 +291,7 @@ flowchart TB
 - **Token lifecycle:** Terraform generates a random 48-character static token (`random_password`)
   and passes it as `MCP_BEARER_TOKEN`. Rotate with
   `terraform apply -replace=random_password.bearer`. Clients should read it from an env var
-  (see README § Use it from a project), so config files hold no secret. Entra tokens are issued
+  (see [Connect a client](documents/usage/connect-a-client.md)), so config files hold no secret. Entra tokens are issued
   and refreshed by Entra through the `/oauth/token` pass-through. The metadata `scopes_supported`
   adds `offline_access` to `ENTRA_SCOPE`, so clients get a refresh token and log in once instead of
   each hour ([fact](facts/entra-id/entra-issues-refresh-token-only-with-offline-access.md)). The
@@ -342,7 +345,7 @@ flowchart TB
 - Unpacking goes to a new directory and is served only if the whole snapshot is valid; a refused
   version's directory is deleted.
 - Memory: `SKILLS_MAX_MB` (default 30% of `memory_size`) refuses a tarball that would not fit
-  twice in memory, instead of an out-of-memory kill (README § Skill set size).
+  twice in memory, instead of an out-of-memory kill ([Skill set size](documents/operations/skills-from-s3.md#skill-set-size)).
 - Cold start in S3 mode fails if no tarball can be fetched: the process exits before it
   listens and the request gets a 5xx. This is accepted. Lambda keeps no failed init, so the next
   request runs a fresh cold start, and the first one after a tarball is published (or S3 is
@@ -355,7 +358,7 @@ flowchart TB
 # 7. Key Decisions (ADRs)
 
 ADRs live in [`docs/documents/architecture/adr/`](documents/architecture/adr/README.md). D1 to D9
-below are evident from the code, README and commit history and have no ADR file. Record new or
+below are evident from the code, docs and commit history and have no ADR file. Record new or
 revised decisions as ADRs with the `lab-architecture-decision-records` skill.
 
 | ID | Decision | Status | Rationale |
@@ -379,10 +382,9 @@ revised decisions as ADRs with the `lab-architecture-decision-records` skill.
 | ID | Type | Description | Severity | Mitigation |
 |---|---|---|---|---|
 | R1 | Risk | The Terraform state is in S3 and holds the bearer token and the bundle signing key in clear text: whoever reads the state bucket has both. Lost state also loses the deployment's tracking. | <!-- TODO(owner) --> | The state bucket is private, encrypted and versioned, and the backend locks the state. |
-| R2 | Risk | The static token is shared by all its clients. It has no per-client identity, revocation or audit. A leak exposes every skill until rotation. Terraform always sets it, also with Entra configured. | <!-- TODO(owner) --> | Use Entra ID for per-user identity and role-based revocation (README § Entra ID). Rotate the static token with `-replace=random_password.bearer`. |
-| R3 | Risk | Terraform sets `MCP_ALLOWED_HOSTS` to `*` by default, which disables the rmcp DNS-rebinding check. | <!-- TODO(owner) --> | Pin `allowed_hosts` to the Function URL host after the first apply (README § Host allowlist). |
+| R2 | Risk | The static token is shared by all its clients. It has no per-client identity, revocation or audit. A leak exposes every skill until rotation. Terraform always sets it, also with Entra configured. | <!-- TODO(owner) --> | Use Entra ID for per-user identity and role-based revocation ([Entra ID](documents/operations/entra-id.md)). Rotate the static token with `-replace=random_password.bearer`. |
+| R3 | Risk | Terraform sets `MCP_ALLOWED_HOSTS` to `*` by default, which disables the rmcp DNS-rebinding check. | <!-- TODO(owner) --> | Pin `allowed_hosts` to the Function URL host after the first apply ([Host allowlist](documents/operations/maintenance.md#host-allowlist)). |
 | R4 | Risk | S3 mode: cold starts fail until a tarball is published (with several, until at least one is), and whenever S3 is unreachable at cold start. With several tarballs, one that is missing stays pending: its skills are absent until a refresh finds it. Accepted: each failing request costs a cold start, and the first request after the tarball appears recovers (§ 6.3). | <!-- TODO(owner) --> | Publish the tarball right after the first apply. |
-| R6 | Debt | README says to commit `.terraform.lock.hcl`, but `.gitignore` ignores `terraform/.terraform.lock.hcl`. | <!-- TODO(owner) --> | Decide one rule and align README and `.gitignore`. |
 | R8 | Risk | The whole skill tree is held in memory, twice during a refresh. At 256 MB this fits about 76 MB of skill files. `SKILLS_MAX_MB` covers all tarballs together. A larger set is refused: warm instances keep the old skills, cold starts fail. | <!-- TODO(owner) --> | `SKILLS_MAX_MB` bounds the unpacked size (default 30% of `memory_size`). Raise `memory_size` for larger skill sets. rmcp skips skills over its per-skill file/byte limits. |
 | R9 | Risk | The Entra login depends on current Claude Code and Entra behaviour, verified with Claude Code 2.1.332 (docs/facts/claude-code/, docs/facts/entra-id/). A client that starts to check the metadata `issuer` against the token `iss`, or other changes, can break the pass-through. | <!-- TODO(owner) --> | Behaviour pinned in KB facts with the Claude Code version. The static token keeps working. |
 | R10 | Risk | A leaked bundle URL downloads one skill until `exp`. A compromised skills source can now ship scripts that the agent runs, not only text. Every deployment needs `BUNDLE_SIGNING_KEY`, or it does not start. | <!-- TODO(owner) --> | Short TTL, one skill per URL, read-only route. The bucket is private and versioned; Claude Code asks before running scripts unless the user allows them. |

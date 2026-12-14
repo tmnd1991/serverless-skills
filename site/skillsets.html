@@ -272,7 +272,7 @@ aws s3 sync out/ "s3://$S3_BUCKET/skillsets/" --delete --exclude '*' --include '
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></svg>
             <p>Write the tarball to a file before you upload it. Do not stream <code>tar</code> into <code>aws s3 cp</code>: if <code>tar</code> fails midway, a truncated tarball can replace the good one.</p>
           </div>
-          <p>For GitLab, <code>terraform/bootstrap/</code> creates an OIDC role that only the <code>main</code> branch of your skills project can use, scoped to the prefix. Follow <a href="https://github.com/tmnd1991/serverless-skills/blob/main/README.md#publish-from-gitlab">Publish from GitLab</a> in the README.</p>
+          <p>For GitLab, <code>terraform/bootstrap/</code> creates an OIDC role that only the <code>main</code> branch of your skills project can use, scoped to the prefix. Follow <a href="https://github.com/tmnd1991/serverless-skills/blob/main/docs/documents/operations/publish-from-gitlab.md">Publish from GitLab</a> in the README.</p>
         </section>
 
         <section class="step" id="observe" aria-labelledby="observe-title">

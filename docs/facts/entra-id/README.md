@@ -3,7 +3,7 @@
 Verified behaviour of Microsoft Entra ID as the authorization server for `/mcp`.
 
 Belongs here: Entra token, endpoint and app-registration behaviour.
-Does not belong here: Claude Code behaviour (`../claude-code/`), setup steps (README.md).
+Does not belong here: Claude Code behaviour (`../claude-code/`), setup steps (`../../documents/operations/entra-id.md`).
 
 ## Notes
 

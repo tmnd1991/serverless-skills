@@ -1,0 +1,97 @@
+# Entra ID
+
+`/mcp` can also accept Entra ID access tokens. Users then log in from the MCP client, and only
+users who hold a configured app role get in. The static token keeps working when it is set.
+
+MCP clients cannot log in to Entra directly, so the server advertises itself as the OAuth
+authorization server and forwards the login to Entra without the `resource` parameter. See
+[ADR 0001](../architecture/adr/0001-entra-id-auth-via-oauth-pass-through.md) and the
+facts in [docs/facts/entra-id/](../../facts/entra-id/README.md) and
+[docs/facts/claude-code/](../../facts/claude-code/README.md).
+
+```mermaid
+sequenceDiagram
+    participant C as Claude Code
+    participant S as skills-server
+    participant E as Entra ID
+    C->>S: POST /mcp (no token)
+    S-->>C: 401, resource_metadata=<base>/.well-known/oauth-protected-resource/mcp
+    C->>S: GET /.well-known/oauth-protected-resource/mcp
+    C->>S: GET /.well-known/oauth-authorization-server
+    C->>S: GET /oauth/authorize?...&resource=...
+    S-->>C: 302 to Entra authorize URL, without resource
+    C->>E: user logs in (browser)
+    E-->>C: code on http://localhost:33418/callback
+    C->>S: POST /oauth/token (code, resource)
+    S->>E: same form, without resource
+    E-->>S: access token
+    S-->>C: Entra status, Content-Type and body
+    C->>S: POST /mcp, Bearer <access token>
+    S->>E: GET JWKS (first Entra token only, then cached)
+    S-->>C: 200
+```
+
+## Register the apps in Entra
+
+Create the app registrations by hand. Terraform does not manage them. The steps below follow the
+setup verified with Claude Code 2.1.332
+([fact](../../facts/entra-id/entra-login-works-through-resource-stripping-pass-through.md)).
+
+1. Register the **API** app (single tenant). Its client ID is `ENTRA_CLIENT_ID`.
+2. In its manifest, set `requestedAccessTokenVersion` to `2`. The server accepts only v2 tokens.
+3. Under *Expose an API*, set the App ID URI `api://<api client id>` and add a scope, e.g.
+   `skills.read`. `api://<api client id>/skills.read` is `ENTRA_SCOPE`.
+4. Under *App roles*, add a role for users, e.g. `Skills.Reader`. This value is
+   `ENTRA_REQUIRED_ROLE`. The role value must differ from the scope value, ignoring case: `Skills.Read` next to scope `skills.read` fails with "It contains duplicate value"
+   ([fact](../../facts/entra-id/entra-app-role-value-cannot-equal-scope-value.md)).
+5. In *Enterprise applications*, open the API app and assign the role to each user or group that
+   may use the skills. Users without the role get `403`.
+6. Register the **client** app as a public client with the redirect URI
+   `http://localhost:33418/callback`. Its client ID goes into the MCP client configuration.
+   The verified setup uses a client app separate from the API app.
+   <!-- TODO(owner): confirm whether the client app must be granted the API scope under API permissions; no fact records it. -->
+7. For GitHub Copilot, also add the redirect URI `http://127.0.0.1/` to the client app. Copilot
+   uses `http://127.0.0.1:<random port>/`, and Entra ignores the port of loopback redirect URIs
+   ([fact](../../facts/entra-id/entra-ignores-port-of-127-0-0-1-loopback-redirect-uri.md)).
+   The portal can reject `http` loopback URIs, so use the Azure CLI. The flag replaces the whole
+   list, so pass every redirect URI:
+
+   ```bash
+   az login --tenant <tenant id>
+   az ad app update --id <client app id> \
+     --public-client-redirect-uris "http://localhost:33418/callback" "http://127.0.0.1/"
+   az ad app show --id <client app id> --query publicClient.redirectUris
+   ```
+
+   Without this entry, Copilot fails with `AADSTS50011: The redirect URI 'http://127.0.0.1:<port>/' ... does not match the redirect URIs configured for the application`.
+
+## Configure the server
+
+Set the four `entra_*` Terraform variables (all or none), then apply:
+
+```hcl
+entra_tenant_id     = "<tenant id>"
+entra_client_id     = "<api client id>"
+entra_required_role = "Skills.Reader"
+entra_scope         = "api://<api client id>/skills.read"
+```
+
+Terraform still generates the static token and sets `MCP_BEARER_TOKEN`. Locally, set the
+`ENTRA_*` env vars instead.
+
+Then connect the client: see [Connect a client](../usage/connect-a-client.md#with-entra-id).
+
+## How `/mcp` checks a token
+
+- A token equal to the static token (constant-time compare) passes.
+- Otherwise the token must be an RS256 JWT signed by a key from the tenant JWKS, with exact
+  `iss` and `aud`, valid `exp` and `nbf` (60 s leeway), and the required role in `roles`.
+- No token or an invalid token gives `401`. With Entra configured, `WWW-Authenticate` adds
+  `resource_metadata="<base>/.well-known/oauth-protected-resource/mcp"`.
+- A valid token without the role gives `403` with `error="insufficient_scope"`.
+- Behind the Function URL, clients receive `WWW-Authenticate` as
+  `x-amzn-Remapped-www-authenticate`. They discover the login through the `/.well-known` routes
+  instead. Read that header when you debug a `401` or `403` with `curl`
+  ([fact](../../facts/aws-lambda/function-url-remaps-www-authenticate-header.md)).
+- If the JWKS cannot be fetched, the answer is `503` and a warning is logged.
+- `<base>` is `X-Forwarded-Proto` (default `http`) plus `://` plus the `Host` header.

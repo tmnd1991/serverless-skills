@@ -4,7 +4,7 @@
 **Status**: accepted
 **Deciders**: Antonio Murgia
 
-Plan: [backlog/2026-12-07-skill-bundles.md](../../../../backlog/2026-12-07-skill-bundles.md)
+Plan: [backlog/done/2026-12-07-skill-bundles.md](../../../../backlog/done/2026-12-07-skill-bundles.md)
 
 ## Context
 
