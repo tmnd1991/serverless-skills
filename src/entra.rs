@@ -74,10 +74,16 @@ struct FetchFailed;
 
 impl Entra {
     pub(crate) fn new(config: EntraConfig) -> anyhow::Result<Self> {
+        // Bundled Mozilla roots, not the platform store reqwest uses by default.
+        let roots = webpki_root_certs::TLS_SERVER_ROOT_CERTS
+            .iter()
+            .map(|der| reqwest::Certificate::from_der(der))
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(Self {
             validator: Validator::new(&config),
             config,
             http: reqwest::Client::builder()
+                .tls_certs_only(roots)
                 .timeout(UPSTREAM_TIMEOUT)
                 .build()?,
             keys: Mutex::default(),

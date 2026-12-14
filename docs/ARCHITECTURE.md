@@ -254,7 +254,8 @@ flowchart TB
 - **Auth:** `subtle` (constant-time token compare); `jsonwebtoken` 12 with the `aws_lc_rs` backend
   (JWK and RS256), chosen over the `rust_crypto` backend to avoid the `rsa` crate advisory
   RUSTSEC-2023-0071.
-- **HTTP client:** `reqwest` 0.12 with rustls (JWKS fetch, token forwarding; also used by tests).
+- **HTTP client:** `reqwest` 0.13 with rustls and aws-lc-rs (JWKS fetch, token forwarding; also used by tests).
+  The server trusts only the bundled Mozilla roots (`webpki-root-certs`), not the host store.
 - **JSON:** `serde`, `serde_json` (token claims, OAuth metadata).
 - **Filter:** `globset`.
 - **Skill set manifest:** JSON Schema `schemas/skillset.v1.schema.json`; `build.rs` generates the
