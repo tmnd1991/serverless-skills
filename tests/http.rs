@@ -1058,6 +1058,80 @@ async fn token_requests_are_forwarded_without_resource() {
 }
 
 #[tokio::test]
+async fn token_requests_forward_only_the_listed_fields() {
+    let (_entra, base) = spawn_both().await;
+    let resp = post_token(
+        &base,
+        "grant_type=authorization_code&code=a%20b&client_secret=s&code_verifier=v&resource=x\
+         &refresh_token=r&client_assertion=a&client_id=c&username=u&redirect_uri=http%3A%2F%2Fl\
+         &password=p&scope=s+t",
+    )
+    .await;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(
+        resp.text().await.unwrap(),
+        "grant_type=authorization_code&code=a%20b&code_verifier=v&refresh_token=r&client_id=c\
+         &redirect_uri=http%3A%2F%2Fl&scope=s+t"
+    );
+}
+
+#[tokio::test]
+async fn refresh_token_requests_are_forwarded() {
+    let (_entra, base) = spawn_both().await;
+    let form = "grant_type=refresh_token&refresh_token=r&client_id=c&scope=s";
+    let resp = post_token(&base, form).await;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.text().await.unwrap(), form);
+}
+
+/// Posts each form to a server whose token endpoint is unreachable, so a
+/// forwarded request would answer `502`.
+async fn assert_token_rejects(forms: &[&'static str], error: &str) {
+    let down = spawn_entra(both_auth(&closed_url().await)).await;
+    for &form in forms {
+        let resp = post_token(&down, form).await;
+        assert_eq!(resp.status(), 400, "{form}");
+        assert_eq!(resp.headers()["content-type"], "application/json", "{form}");
+        assert_eq!(
+            resp.json::<Value>().await.unwrap(),
+            json!({ "error": error }),
+            "{form}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn token_requests_for_other_grants_are_rejected() {
+    assert_token_rejects(
+        &[
+            "grant_type=password&username=u&password=p",
+            "grant_type=client_credentials&client_secret=s",
+            "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code",
+            "grant_type=urn:ietf:params:oauth:grant-type:device_code",
+        ],
+        "unsupported_grant_type",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn token_requests_without_a_grant_are_rejected() {
+    assert_token_rejects(&["", "code=k", "grant%5Ftype=password"], "invalid_request").await;
+}
+
+#[tokio::test]
+async fn a_duplicate_grant_type_cannot_hide_a_grant() {
+    assert_token_rejects(
+        &[
+            "grant_type=authorization_code&grant_type=password",
+            "grant_type=password&grant_type=authorization_code",
+        ],
+        "unsupported_grant_type",
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn token_errors_are_relayed_and_outages_answer_bad_gateway() {
     let (_entra, base) = spawn_both().await;
     let resp = post_token(&base, "grant_type=authorization_code&code=bad").await;

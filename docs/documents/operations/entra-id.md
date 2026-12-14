@@ -23,13 +23,26 @@ sequenceDiagram
     C->>E: user logs in (browser)
     E-->>C: code on http://localhost:33418/callback
     C->>S: POST /oauth/token (code, resource)
-    S->>E: same form, without resource
+    S->>E: listed fields only, without resource
     E-->>S: access token
     S-->>C: Entra status, Content-Type and body
     C->>S: POST /mcp, Bearer <access token>
     S->>E: GET JWKS (first Entra token only, then cached)
     S-->>C: 200
 ```
+
+## What `/oauth/token` forwards
+
+- The server accepts only `grant_type` `authorization_code` or `refresh_token`.
+- It forwards only `grant_type`, `code`, `code_verifier`, `refresh_token`, `client_id`,
+  `redirect_uri` and `scope`. It drops every other field, such as `resource` or `client_secret`.
+  So client authentication does not work through this route.
+- A missing `grant_type` gets `400` `{"error":"invalid_request"}`.
+- Any other grant gets `400` `{"error":"unsupported_grant_type"}`.
+- A `400` from these checks does not call Entra.
+- The route has no rate limit. A flood of well-formed requests with fake codes can make Entra
+  throttle the Lambda's IP address. Logins and refreshes then fail; the static token keeps
+  working ([ARCHITECTURE R12](../../ARCHITECTURE.md#8-risks-and-technical-debt)).
 
 ## Register the apps in Entra
 

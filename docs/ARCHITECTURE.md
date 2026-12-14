@@ -131,7 +131,7 @@ flowchart LR
 | Function URL | AWS Lambda Function URL (`NONE`, `BUFFERED`) | Public HTTPS endpoint. No AWS auth; the app checks the token. |
 | LWA extension | AWS Lambda Web Adapter, arm64 layer (version set in `lwa_layer_version`, kept current by Renovate) | Turns Lambda invocations into HTTP requests to the app on port 8080. Waits for `/healthz` before it sends traffic. |
 | bootstrap (launcher) | Bash, `curl` (both in the `provided.al2023` image) | The Lambda entry point. Reads the bearer token and the bundle signing key from Secrets Manager, exports them as `MCP_BEARER_TOKEN` and `BUNDLE_SIGNING_KEY`, then replaces itself with `skills-server`. |
-| skills-server | Rust, axum 0.8, rmcp 3.12 | The MCP server. Routes: `GET /healthz` (open), `GET /version` (open, build git SHA; with `Accept: application/json` also the loaded and pending archives), `POST /mcp` (static or Entra bearer token), `GET /bundle/{name}` (open; a signed URL replaces the token). Only with Entra configured, open: `GET /.well-known/oauth-protected-resource`, `GET /.well-known/oauth-protected-resource/mcp`, `GET /.well-known/oauth-authorization-server`, `GET /oauth/authorize` (`302` to Entra without `resource`), `POST /oauth/token` (forwarded to Entra without `resource`). Unknown paths answer `404`. Holds the skills catalog in memory. |
+| skills-server | Rust, axum 0.8, rmcp 3.12 | The MCP server. Routes: `GET /healthz` (open), `GET /version` (open, build git SHA; with `Accept: application/json` also the loaded and pending archives), `POST /mcp` (static or Entra bearer token), `GET /bundle/{name}` (open; a signed URL replaces the token). Only with Entra configured, open: `GET /.well-known/oauth-protected-resource`, `GET /.well-known/oauth-protected-resource/mcp`, `GET /.well-known/oauth-authorization-server`, `GET /oauth/authorize` (`302` to Entra without `resource`), `POST /oauth/token` (login grants and listed fields only, forwarded to Entra; other grants get `400`, § 6.1). Unknown paths answer `404`. Holds the skills catalog in memory. |
 | Skills bucket | Amazon S3, versioning on, public access blocked | Stores `skills.tar.gz` in S3 mode. Created only when `skills_source = "s3"`. |
 | Secrets | AWS Secrets Manager, default `aws/secretsmanager` key | `<function_name>/bearer-token` and `<function_name>/bundle-signing-key`. |
 | Log group | CloudWatch Logs | `/aws/lambda/<function_name>`, 14-day retention. |
@@ -147,7 +147,7 @@ flowchart LR
 | skills-server | S3 | HTTPS, `GetObject` with `If-None-Match`; `ListObjectsV2` with `SKILLS_S3_PREFIX` | Cold-start download; conditional refresh (unchanged tarball costs one `304`); with a prefix, one listing per refresh |
 | skills-server | CloudWatch Logs | stdout | JSON logs (`tracing`) |
 | skills-server | Entra ID JWKS URL | HTTPS `GET`, 5 s timeout | Signing keys. Fetched on the first Entra token, cached per instance. An unknown `kid` causes a refetch. One fetch runs at a time. A successful refetch blocks new fetches for 5 minutes, a failed fetch for 30 s. |
-| skills-server | Entra ID token endpoint | HTTPS `POST` form, 5 s timeout | `/oauth/token` pass-through. Relays Entra's status, `Content-Type` and body; `502` if Entra is unreachable. |
+| skills-server | Entra ID token endpoint | HTTPS `POST` form, 5 s timeout | `/oauth/token` pass-through of the `authorization_code` and `refresh_token` grants, listed fields only (§ 6.1). Relays Entra's status, `Content-Type` and body; `502` if Entra is unreachable. |
 
 ## 3.3 Level 3 — Code Structure
 
@@ -162,7 +162,7 @@ Lambda runs.
 | `src/lib.rs` | `SkillServer` (rmcp `ServerHandler`), `build_router` (routes, transport config, middleware, `/version`), `load_catalog` and `load_catalogs` (directories), `AllowedHosts`, `AppConfig` (`auth: Auth`, `allowed_hosts`, `bundle: BundleConfig`), `GIT_SHA`. Re-exports `ArchiveConfig`, `Auth`, `BearerToken`, `BoxFuture`, `BundleConfig`, `Catalog`, `EntraConfig`, `Discovery`, `Fetched`, `MAX_ARCHIVES`, `RefreshConfig`, `Refresher`, `S3Prefix`, `S3Source`, `SigningKey` and `SkillSource`. | Owns the HTTP and MCP contract. Each request takes one snapshot of the catalog and reads only from it. Depends on `auth`, `bundle`, `catalog`, `entra`, `filter`, `http`, `keys`, `oauth`, `refresh`, `skillset`, `source` and `validate`, which are private modules. |
 | `src/auth.rs` | `BearerToken` newtype (non-empty, `Debug` prints `[REDACTED]`), the `Auth` enum (`Static`, `Entra`, `Both`) and the `require_auth` middleware: static token first (constant-time compare), then Entra. Maps outcomes to `401`, `403` and `503`. | Knows nothing about MCP or skills. |
 | `src/entra.rs` | `EntraConfig` (`issuer`, `jwks_url`, `authorize_url`, `token_url`, `client_id`, `required_role`, `scope`) and token validation: RS256 only, exact `iss` and `aud`, `exp`/`nbf` with 60 s leeway, required role in `roles`. JWKS cache with lazy fetch, one fetch at a time, and a wait after a refetch or a failed fetch. | Takes URLs, not a tenant ID (`main.rs` derives them). Knows nothing about MCP. |
-| `src/oauth.rs` | Open routes, mounted only with Entra: Protected Resource Metadata (RFC 9728), authorization-server metadata, `/oauth/authorize` redirect and `/oauth/token` forwarding, both without `resource`. | Stateless: stores nothing, logs only the token response status. |
+| `src/oauth.rs` | Open routes, mounted only with Entra: Protected Resource Metadata (RFC 9728), authorization-server metadata, `/oauth/authorize` redirect without `resource` and filtered `/oauth/token` forwarding (login grants and listed fields only). | Stateless: stores nothing, logs only the token response status. |
 | `src/bundle.rs` | `SigningKey` and `BundleConfig`, URL signing and checking, the open `/bundle/{name}` route and its `tar.gz`, the block appended to `SKILL.md` and the text of `bundle://<name>`. | Finds the skill set that serves the skill in the current snapshot and reads file bytes and permission bits from that skill set's directory; the catalog decides which files exist. |
 | `src/http.rs` | `base_url`: builds `<base>` from `X-Forwarded-Proto` (default `http`) and `Host`. | Shared by `lib.rs` and `oauth.rs`. |
 | `src/catalog.rs` | `Skillset` (one loaded archive: its rmcp `SkillCatalog`, manifest, member skills, directory), `Snapshot` (every loaded skill set, the pending archives, the routing of skill URIs) and `Catalog` (the current snapshot, swapped whole). | Knows nothing about HTTP, auth or S3. A snapshot is never changed after it is built. |
@@ -326,10 +326,14 @@ flowchart TB
   body; an unknown skill answers `404`. The URL is a bearer credential until `exp`. Terraform
   generates the key; rotate it with
   `terraform apply -replace=aws_secretsmanager_secret_version.bundle_key`.
-- **OAuth pass-through:** `/oauth/authorize` and `/oauth/token` drop `resource` and reach only the
-  configured tenant's endpoints. The token route accepts at most 16 KiB and logs only the
-  response status. Advertised URLs come from the request `Host`; token validation does not depend
-  on them.
+- **OAuth pass-through:** `/oauth/authorize` and `/oauth/token` reach only the configured
+  tenant's endpoints. `/oauth/authorize` drops `resource`. `/oauth/token` accepts only
+  `grant_type` `authorization_code` or `refresh_token`. It forwards only `grant_type`, `code`,
+  `code_verifier`, `refresh_token`, `client_id`, `redirect_uri` and `scope`, and drops every other
+  field, such as `client_secret`. A missing `grant_type` gets `400` `{"error":"invalid_request"}`.
+  Any other grant gets `400` `{"error":"unsupported_grant_type"}`. Neither calls Entra. The token
+  route accepts at most 16 KiB and logs only the response status of Entra. It has no rate limit
+  (R12). Advertised URLs come from the request `Host`; token validation does not depend on them.
 - **DNS rebinding:** rmcp checks the `Host` header against `MCP_ALLOWED_HOSTS`. Default on
   Lambda is `*`; it can be pinned to the Function URL host after the first apply.
 - **IAM:** the role has `AWSLambdaBasicExecutionRole` and `secretsmanager:GetSecretValue` on the
@@ -416,6 +420,7 @@ revised decisions as ADRs with the `lab-architecture-decision-records` skill.
 | R9 | Risk | The Entra login depends on current Claude Code and Entra behaviour, verified with Claude Code 2.1.332 (docs/facts/claude-code/, docs/facts/entra-id/). A client that starts to check the metadata `issuer` against the token `iss`, or other changes, can break the pass-through. | <!-- TODO(owner) --> | Behaviour pinned in KB facts with the Claude Code version. The static token keeps working. |
 | R10 | Risk | A leaked bundle URL downloads one skill until `exp`. A compromised skills source can now ship scripts that the agent runs, not only text. Every deployment needs `BUNDLE_SIGNING_KEY`, or it does not start. | <!-- TODO(owner) --> | Short TTL, one skill per URL, read-only route. The bucket is private and versioned; Claude Code asks before running scripts unless the user allows them. |
 | R11 | Risk | S3 mode: `/bundle` never refreshes the catalog (it reads the current snapshot, so it never mixes versions on one instance), and each warm instance has its own. After a publish, a link from an updated instance can reach an old one, which answers `404` for a new skill or sends the old files of an updated skill. | <!-- TODO(owner) --> | Accepted: skills change about once a day. An `/mcp` request that refreshes the old instance, or its replacement, ends the mismatch. Revisit if publishes become frequent. |
+| R12 | Risk | `/oauth/token` is open and has no rate limit. A flood of well-formed requests with fake codes can make Entra throttle the Lambda's IP address. Entra logins and refreshes then fail. | <!-- TODO(owner) --> | Accepted. `reserved_concurrency` bounds the load. The static token keeps working. |
 
 ## 8.1 Limitations
 

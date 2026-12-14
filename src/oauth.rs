@@ -22,6 +22,20 @@ use crate::{entra::Entra, http::base_url};
 /// Largest accepted `/oauth/token` request body.
 const TOKEN_BODY_LIMIT: usize = 16 * 1024;
 
+/// Grants an MCP login needs; `/oauth/token` rejects every other one.
+const TOKEN_GRANTS: [&str; 2] = ["authorization_code", "refresh_token"];
+
+/// Form fields `/oauth/token` forwards; it drops every other one.
+const TOKEN_FIELDS: [&str; 7] = [
+    "grant_type",
+    "code",
+    "code_verifier",
+    "refresh_token",
+    "client_id",
+    "redirect_uri",
+    "scope",
+];
+
 /// Protected Resource Metadata path for `/mcp` (RFC 9728).
 const RESOURCE_METADATA_PATH: &str = "/.well-known/oauth-protected-resource/mcp";
 
@@ -66,7 +80,7 @@ async fn authorization_server(State(entra): State<Arc<Entra>>, headers: HeaderMa
         "authorization_endpoint": format!("{base}/oauth/authorize"),
         "token_endpoint": format!("{base}/oauth/token"),
         "response_types_supported": ["code"],
-        "grant_types_supported": ["authorization_code", "refresh_token"],
+        "grant_types_supported": TOKEN_GRANTS,
         "code_challenge_methods_supported": ["S256"],
         "token_endpoint_auth_methods_supported": ["none"],
         "scopes_supported": scopes(&entra.config().scope),
@@ -83,7 +97,12 @@ async fn authorize(State(entra): State<Arc<Entra>>, RawQuery(query): RawQuery) -
 }
 
 async fn token(State(entra): State<Arc<Entra>>, body: Bytes) -> Response {
-    let form = strip_resource(&String::from_utf8_lossy(&body));
+    let form = match token_form(&String::from_utf8_lossy(&body)) {
+        Ok(form) => form,
+        Err(error) => {
+            return (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))).into_response();
+        }
+    };
     let upstream = entra
         .http()
         .post(&entra.config().token_url)
@@ -112,6 +131,32 @@ async fn token(State(entra): State<Arc<Entra>>, body: Bytes) -> Response {
             .insert(header::CONTENT_TYPE, content_type);
     }
     response
+}
+
+/// The form to forward to Entra, or the OAuth error code that rejects it.
+/// Names and grant types are compared without percent-decoding, so an encoded
+/// spelling is never accepted. Kept pairs stay byte for byte and in order.
+fn token_form(body: &str) -> Result<String, &'static str> {
+    let mut grant_seen = false;
+    let mut kept = Vec::new();
+    for pair in body.split('&') {
+        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if !TOKEN_FIELDS.contains(&name) {
+            continue;
+        }
+        if name == "grant_type" {
+            if !TOKEN_GRANTS.contains(&value) {
+                return Err("unsupported_grant_type");
+            }
+            grant_seen = true;
+        }
+        kept.push(pair);
+    }
+    if grant_seen {
+        Ok(kept.join("&"))
+    } else {
+        Err("invalid_request")
+    }
 }
 
 /// The configured scopes plus `offline_access`, which makes Entra issue a
@@ -147,6 +192,24 @@ mod tests {
         assert_eq!(strip_resource("resource=x"), "");
         assert_eq!(strip_resource(""), "");
         assert_eq!(strip_resource("resources=x"), "resources=x");
+    }
+
+    #[test]
+    fn token_form_keeps_listed_pairs_in_order() {
+        assert_eq!(
+            token_form("code=%20&x=1&grant_type=authorization_code&&code_verifier"),
+            Ok("code=%20&grant_type=authorization_code&code_verifier".to_owned())
+        );
+    }
+
+    #[test]
+    fn token_form_rejects_a_missing_or_unknown_grant() {
+        assert_eq!(token_form("code=k"), Err("invalid_request"));
+        assert_eq!(token_form("grant_type"), Err("unsupported_grant_type"));
+        assert_eq!(
+            token_form("grant_type=refresh_token&grant_type=password"),
+            Err("unsupported_grant_type")
+        );
     }
 
     #[test]

@@ -2,6 +2,7 @@
 
 **Date**: 2026-11-29
 **Status**: accepted
+**Amended**: 2026-12-14 (`/oauth/token` accepts only the login grants and fields)
 **Deciders**: Antonio Murgia
 
 Plan: [backlog/done/2026-11-29-entra-id-auth.md](../../../../backlog/done/2026-11-29-entra-id-auth.md)
@@ -31,6 +32,13 @@ without `resource`
   `/.well-known/oauth-protected-resource[/mcp]`, `/.well-known/oauth-authorization-server`,
   `GET /oauth/authorize` (`302` to Entra without `resource`) and `POST /oauth/token` (form
   forwarded without `resource`; Entra's status, `Content-Type` and body relayed).
+- Amendment 2026-12-14 ([issue #58](https://github.com/tmnd1991/serverless-skills/issues/58)):
+  `POST /oauth/token` accepts only the `authorization_code` and `refresh_token` grants. It
+  forwards only `grant_type`, `code`, `code_verifier`, `refresh_token`, `client_id`,
+  `redirect_uri` and `scope`. A missing grant gets `400` `invalid_request`, any other grant
+  `400` `unsupported_grant_type`, without a call to Entra. We add no rate limit. An in-memory
+  cap would let one attacker block real logins. CloudFront and WAF add infrastructure, cost and
+  a new public URL. We do not restrict `client_id`: the server does not know it, and it is public.
 - The pass-through is stateless. It stores nothing, holds no secret and logs only the status.
 - `/mcp` accepts the static token or a v2 RS256 Entra token with exact `iss` and `aud` and the
   configured app role in `roles`. Each mechanism is optional; startup requires at least one.
@@ -90,5 +98,9 @@ without `resource`
   behaviour with the Claude Code version; the static token keeps working.
 - `/oauth/token` relays requests to the configured tenant for any caller. Mitigation: it reaches
   only that tenant, adds no capability over calling Entra directly, and logs no body.
+  Amended 2026-12-14: the route relayed every grant, so anyone could guess passwords or client
+  secrets from the Lambda's IP address. It now relays only the login grants and fields. Accepted:
+  a flood of well-formed fake codes can still make Entra throttle that IP address
+  (ARCHITECTURE R12). `reserved_concurrency` bounds the load; the static token keeps working.
 - Advertised URLs come from the request `Host` and `X-Forwarded-Proto`. Mitigation: token
   validation does not depend on them; pinning `allowed_hosts` closes it.
