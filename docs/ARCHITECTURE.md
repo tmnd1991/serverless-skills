@@ -136,7 +136,7 @@ flowchart LR
 | Function URL | LWA → bootstrap | Lambda invoke, then HTTP on `localhost:8080` | Request forwarding |
 | bootstrap | S3 | HTTPS, `GetObject` with `If-None-Match`; `ListObjectsV2` with `SKILLS_S3_PREFIX` | Cold-start download; conditional refresh (unchanged tarball costs one `304`); with a prefix, one listing per refresh |
 | bootstrap | CloudWatch Logs | stdout | JSON logs (`tracing`) |
-| bootstrap | Entra ID JWKS URL | HTTPS `GET`, 5 s timeout | Signing keys. Fetched on the first Entra token, cached per instance. An unknown `kid` causes one refetch, at most once every 5 minutes. |
+| bootstrap | Entra ID JWKS URL | HTTPS `GET`, 5 s timeout | Signing keys. Fetched on the first Entra token, cached per instance. An unknown `kid` causes a refetch. One fetch runs at a time. A successful refetch blocks new fetches for 5 minutes, a failed fetch for 30 s. |
 | bootstrap | Entra ID token endpoint | HTTPS `POST` form, 5 s timeout | `/oauth/token` pass-through. Relays Entra's status, `Content-Type` and body; `502` if Entra is unreachable. |
 
 ## 3.3 Level 3 — Code Structure
@@ -150,7 +150,7 @@ Lambda runs.
 | `src/main.rs` | Reads env vars, builds `Auth` (fails on no mechanism or a partial `ENTRA_*` set), derives the Entra URLs from `ENTRA_TENANT_ID`, picks bundled or S3 mode and one or several archives (`SKILLS_*_URI(S)`, `SKILLS_DIR(S)`), loads the catalog once, serves on `0.0.0.0:$PORT`, handles SIGTERM/Ctrl-C. | The only place that reads env vars, except AWS region and credentials, which `S3Source::sdk_config` resolves through `aws_config` once for all archives. No request logic. |
 | `src/lib.rs` | `SkillServer` (rmcp `ServerHandler`), `build_router` (routes, transport config, middleware, `/version`), `load_catalog` and `load_catalogs` (directories), `AllowedHosts`, `AppConfig` (`auth: Auth`, `allowed_hosts`, `bundle: BundleConfig`), `GIT_SHA`. Re-exports `ArchiveConfig`, `Auth`, `BearerToken`, `BoxFuture`, `BundleConfig`, `Catalog`, `EntraConfig`, `Discovery`, `Fetched`, `MAX_ARCHIVES`, `RefreshConfig`, `Refresher`, `S3Prefix`, `S3Source`, `SigningKey` and `SkillSource`. | Owns the HTTP and MCP contract. Each request takes one snapshot of the catalog and reads only from it. Depends on `auth`, `bundle`, `catalog`, `entra`, `filter`, `http`, `keys`, `oauth`, `refresh`, `skillset`, `source` and `validate`, which are private modules. |
 | `src/auth.rs` | `BearerToken` newtype (non-empty, `Debug` prints `[REDACTED]`), the `Auth` enum (`Static`, `Entra`, `Both`) and the `require_auth` middleware: static token first (constant-time compare), then Entra. Maps outcomes to `401`, `403` and `503`. | Knows nothing about MCP or skills. |
-| `src/entra.rs` | `EntraConfig` (`issuer`, `jwks_url`, `authorize_url`, `token_url`, `client_id`, `required_role`, `scope`) and token validation: RS256 only, exact `iss` and `aud`, `exp`/`nbf` with 60 s leeway, required role in `roles`. JWKS cache with lazy fetch and rate-limited refetch. | Takes URLs, not a tenant ID (`main.rs` derives them). Knows nothing about MCP. |
+| `src/entra.rs` | `EntraConfig` (`issuer`, `jwks_url`, `authorize_url`, `token_url`, `client_id`, `required_role`, `scope`) and token validation: RS256 only, exact `iss` and `aud`, `exp`/`nbf` with 60 s leeway, required role in `roles`. JWKS cache with lazy fetch, one fetch at a time, and a wait after a refetch or a failed fetch. | Takes URLs, not a tenant ID (`main.rs` derives them). Knows nothing about MCP. |
 | `src/oauth.rs` | Open routes, mounted only with Entra: Protected Resource Metadata (RFC 9728), authorization-server metadata, `/oauth/authorize` redirect and `/oauth/token` forwarding, both without `resource`. | Stateless: stores nothing, logs only the token response status. |
 | `src/bundle.rs` | `SigningKey` and `BundleConfig`, URL signing and checking, the open `/bundle/{name}` route and its `tar.gz`, the block appended to `SKILL.md` and the text of `bundle://<name>`. | Finds the skill set that serves the skill in the current snapshot and reads file bytes and permission bits from that skill set's directory; the catalog decides which files exist. |
 | `src/http.rs` | `base_url`: builds `<base>` from `X-Forwarded-Proto` (default `http`) and `Host`. | Shared by `lib.rs` and `oauth.rs`. |
@@ -280,8 +280,9 @@ flowchart TB
   static token (constant-time compare) or, with Entra configured, a v2 Entra access token: RS256
   only, signed by a JWKS key whose `kid` matches, exact `iss` and `aud` (API client ID GUID),
   `exp` and `nbf` with 60 s leeway. Startup needs at least one mechanism. A failure returns `401`
-  with `WWW-Authenticate: Bearer`; with Entra it adds `resource_metadata`. A JWKS fetch failure
-  returns `503`. `/healthz`, `/version`, the OAuth routes and `/bundle/{name}` are open.
+  with `WWW-Authenticate: Bearer`; with Entra it adds `resource_metadata`. A cached `kid` never waits for a
+  JWKS fetch. A failed fetch keeps the cached keys. Uncached `kid`s then get `503` for 30 s.
+  `/healthz`, `/version`, the OAuth routes and `/bundle/{name}` are open.
 - **Authorization:** an Entra token must carry `ENTRA_REQUIRED_ROLE` in `roles`, otherwise `403`
   with `error="insufficient_scope"`. Scopes (`scp`) are not checked. A valid token, static or
   Entra, sees every skill. `?skills=` only chooses what a client sees among them.

@@ -1,13 +1,19 @@
 //! Entra ID access-token validation for `/mcp`.
 
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::Duration,
+};
 
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header, jwk::JwkSet};
 use serde::Deserialize;
-use tokio::{sync::Mutex, time::Instant};
+use tokio::time::Instant;
 
 /// Minimum time between two JWKS refetches caused by an unknown `kid`.
 const REFETCH_INTERVAL: Duration = Duration::from_secs(300);
+/// Minimum time before a failed JWKS fetch is tried again.
+const FAILURE_BACKOFF: Duration = Duration::from_secs(30);
 /// Clock skew accepted on `exp` and `nbf`, in seconds.
 const LEEWAY_SECS: u64 = 60;
 /// Timeout of the outgoing calls to Entra (JWKS and token forwarding).
@@ -57,7 +63,10 @@ pub(crate) struct Entra {
     config: EntraConfig,
     http: reqwest::Client,
     validator: Validator,
+    /// Locked only for a lookup or a store, never across an `await`.
     keys: Mutex<KeyCache>,
+    /// Held during a fetch, so that only one runs at a time.
+    fetching: tokio::sync::Mutex<()>,
 }
 
 /// Decoding keys by `kid`, built once per JWKS fetch.
@@ -66,7 +75,58 @@ type Keys = HashMap<String, Arc<DecodingKey>>;
 #[derive(Default)]
 struct KeyCache {
     keys: Option<Keys>,
-    last_refetch: Option<Instant>,
+    wait: Option<Wait>,
+}
+
+/// No fetch starts before `until`.
+struct Wait {
+    until: Instant,
+    cause: WaitCause,
+}
+
+enum WaitCause {
+    FetchFailed,
+    Refetched,
+}
+
+/// What the cache knows about one `kid`.
+enum Lookup {
+    Found(Arc<DecodingKey>),
+    /// The last fetch failed, so the `kid` cannot be checked yet.
+    Unavailable,
+    /// A recent refetch did not have the `kid`.
+    Unknown,
+    FetchNeeded,
+}
+
+impl KeyCache {
+    fn lookup(&self, kid: &str, now: Instant) -> Lookup {
+        if let Some(key) = self.keys.as_ref().and_then(|keys| keys.get(kid)) {
+            return Lookup::Found(key.clone());
+        }
+        match &self.wait {
+            Some(wait) if now < wait.until => match wait.cause {
+                WaitCause::FetchFailed => Lookup::Unavailable,
+                WaitCause::Refetched => Lookup::Unknown,
+            },
+            _ => Lookup::FetchNeeded,
+        }
+    }
+
+    /// Records a fetch that ended at `now`. A failure keeps the old keys.
+    fn store(&mut self, fetched: Result<Keys, FetchFailed>, now: Instant) {
+        self.wait = match fetched {
+            // The first fetch starts no wait: an unknown `kid` may refetch at once.
+            Ok(fresh) => self.keys.replace(fresh).map(|_| Wait {
+                until: now + REFETCH_INTERVAL,
+                cause: WaitCause::Refetched,
+            }),
+            Err(FetchFailed) => Some(Wait {
+                until: now + FAILURE_BACKOFF,
+                cause: WaitCause::FetchFailed,
+            }),
+        };
+    }
 }
 
 /// The JWKS fetch failed. The cause is logged where it happens.
@@ -87,6 +147,7 @@ impl Entra {
                 .timeout(UPSTREAM_TIMEOUT)
                 .build()?,
             keys: Mutex::default(),
+            fetching: tokio::sync::Mutex::default(),
         })
     }
 
@@ -109,27 +170,30 @@ impl Entra {
         }
     }
 
-    /// The key for `kid`: from the cache, after the first fetch, or after one
-    /// refetch per [`REFETCH_INTERVAL`] when the `kid` is unknown.
+    /// The key for `kid`: from the cache, or after a fetch if no wait applies.
     async fn key(&self, kid: &str) -> Result<Option<Arc<DecodingKey>>, FetchFailed> {
-        let mut cache = self.keys.lock().await;
-        let cached = match cache.keys.take() {
-            Some(keys) => keys,
-            None => self.fetch().await?,
-        };
-        let cached = cache.keys.insert(cached);
-        if let Some(key) = cached.get(kid) {
-            return Ok(Some(key.clone()));
+        let mut fetching = None;
+        loop {
+            let lookup = self.cache().lookup(kid, Instant::now());
+            match lookup {
+                Lookup::Found(key) => return Ok(Some(key)),
+                Lookup::Unknown => return Ok(None),
+                Lookup::Unavailable => return Err(FetchFailed),
+                // Look up again once locked: another request may have fetched.
+                Lookup::FetchNeeded if fetching.is_none() => {
+                    fetching = Some(self.fetching.lock().await);
+                }
+                Lookup::FetchNeeded => {
+                    let fetched = self.fetch().await;
+                    self.cache().store(fetched, Instant::now());
+                }
+            }
         }
-        if cache
-            .last_refetch
-            .is_some_and(|at| at.elapsed() < REFETCH_INTERVAL)
-        {
-            return Ok(None);
-        }
-        cache.last_refetch = Some(Instant::now());
-        let fresh = cache.keys.insert(self.fetch().await?);
-        Ok(fresh.get(kid).cloned())
+    }
+
+    /// A poisoned lock is usable: no store can leave the cache half written.
+    fn cache(&self) -> MutexGuard<'_, KeyCache> {
+        self.keys.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     async fn fetch(&self) -> Result<Keys, FetchFailed> {
@@ -322,5 +386,48 @@ mod tests {
         let hs256 = encode(&header, &claims(), &EncodingKey::from_secret(b"k").unwrap()).unwrap();
         assert_eq!(rs256_kid(&hs256), None);
         assert_eq!(rs256_kid("not.a.jwt"), None);
+    }
+
+    fn key1_keys() -> Keys {
+        let keys = vec![serde_json::from_str(KEY1_JWK).unwrap()];
+        decoding_keys(&JwkSet { keys })
+    }
+
+    fn after(start: Instant, secs: u64) -> Instant {
+        start + Duration::from_secs(secs)
+    }
+
+    #[test]
+    fn failed_fetch_is_retried_after_30_seconds() {
+        let t = Instant::now();
+        let mut cache = KeyCache::default();
+        assert!(matches!(cache.lookup("key1", t), Lookup::FetchNeeded));
+        cache.store(Err(FetchFailed), t);
+        assert!(matches!(
+            cache.lookup("key1", after(t, 29)),
+            Lookup::Unavailable
+        ));
+        assert!(matches!(
+            cache.lookup("key1", after(t, 30)),
+            Lookup::FetchNeeded
+        ));
+    }
+
+    #[test]
+    fn successful_refetch_rejects_unknown_kids_for_5_minutes() {
+        let t = Instant::now();
+        let mut cache = KeyCache::default();
+        cache.store(Ok(key1_keys()), t);
+        assert!(matches!(cache.lookup("key2", t), Lookup::FetchNeeded));
+        cache.store(Ok(key1_keys()), t);
+        assert!(matches!(
+            cache.lookup("key2", after(t, 299)),
+            Lookup::Unknown
+        ));
+        assert!(matches!(
+            cache.lookup("key2", after(t, 300)),
+            Lookup::FetchNeeded
+        ));
+        assert!(matches!(cache.lookup("key1", t), Lookup::Found(_)));
     }
 }

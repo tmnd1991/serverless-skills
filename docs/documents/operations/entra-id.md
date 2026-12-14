@@ -93,5 +93,11 @@ Then connect the client: see [Connect a client](../usage/connect-a-client.md#wit
   `x-amzn-Remapped-www-authenticate`. They discover the login through the `/.well-known` routes
   instead. Read that header when you debug a `401` or `403` with `curl`
   ([fact](../../facts/aws-lambda/function-url-remaps-www-authenticate-header.md)).
-- If the JWKS cannot be fetched, the answer is `503` and a warning is logged.
+- The server fetches the JWKS on the first Entra token and caches the keys per instance.
+- A token with a cached `kid` never waits for a fetch.
+- An unknown `kid` causes a refetch. Only one fetch runs at a time. Waiting requests reuse its result.
+- A successful refetch starts a 5-minute wait: unknown `kid`s get `401`. The first successful
+  fetch starts no wait.
+- A failed fetch keeps the cached keys and logs a warning. It starts a 30 s wait: uncached `kid`s
+  get `503`.
 - `<base>` is `X-Forwarded-Proto` (default `http`) plus `://` plus the `Host` header.

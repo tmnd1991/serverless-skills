@@ -29,6 +29,7 @@ use skills_server::{
     EntraConfig, Fetched, RefreshConfig, Refresher, SigningKey, SkillSource, build_router,
     load_catalog, load_catalogs,
 };
+use tokio::sync::Notify;
 
 const TOKEN: &str = "test-token-123";
 const PROTOCOL: &str = "2026-07-28";
@@ -548,7 +549,17 @@ const ROLE: &str = "Skills.Reader";
 const SCOPE: &str = "api://api-client/skills.read";
 const AUTHORIZE_URL: &str = "https://login.test/tid/oauth2/v2.0/authorize";
 
-/// Fake Entra: `/keys` serves `keys` and counts hits; `/token` echoes the
+/// How the fake `/keys` endpoint answers.
+#[derive(Clone)]
+enum KeysMode {
+    Serve,
+    /// Answers `500` after the delay.
+    Fail(Duration),
+    /// Serves the keys once notified.
+    Block(Arc<Notify>),
+}
+
+/// Fake Entra: `/keys` serves `keys` as `mode` says and counts hits; `/token` echoes the
 /// form with `200`, or answers `400` when the form contains `code=bad`.
 struct FakeEntra {
     base: String,
@@ -559,19 +570,30 @@ struct FakeEntra {
 struct FakeState {
     keys: Arc<Mutex<Vec<Value>>>,
     hits: Arc<AtomicUsize>,
+    mode: Arc<Mutex<KeysMode>>,
 }
 
 async fn fake_entra() -> FakeEntra {
     let state = FakeState {
         keys: Arc::new(Mutex::new(vec![jwk(KEY1_JWK)])),
         hits: Arc::new(AtomicUsize::new(0)),
+        mode: Arc::new(Mutex::new(KeysMode::Serve)),
     };
     let app = Router::new()
         .route(
             "/keys",
             get(|State(s): State<FakeState>| async move {
                 s.hits.fetch_add(1, Ordering::SeqCst);
-                axum::Json(json!({ "keys": *s.keys.lock().unwrap() }))
+                let mode = s.mode.lock().unwrap().clone();
+                match mode {
+                    KeysMode::Serve => {}
+                    KeysMode::Fail(delay) => {
+                        tokio::time::sleep(delay).await;
+                        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                    }
+                    KeysMode::Block(release) => release.notified().await,
+                }
+                axum::Json(json!({ "keys": *s.keys.lock().unwrap() })).into_response()
             }),
         )
         .route(
@@ -833,6 +855,65 @@ async fn jwks_outage_is_unavailable_but_static_token_works() {
     let base = spawn_entra(both_auth(&closed_url().await)).await;
     assert_eq!(list_status(&base, &sign(&claims())).await, 503);
     assert_eq!(list_status(&base, TOKEN).await, 200);
+}
+
+#[tokio::test]
+async fn failed_first_fetch_is_rate_limited() {
+    let (entra, base) = spawn_both().await;
+    *entra.state.mode.lock().unwrap() = KeysMode::Fail(Duration::ZERO);
+    assert_eq!(list_status(&base, &sign(&claims())).await, 503);
+    assert_eq!(list_status(&base, &sign(&claims())).await, 503);
+    assert_eq!(entra.state.hits.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn concurrent_requests_share_one_failed_fetch() {
+    let (entra, base) = spawn_both().await;
+    *entra.state.mode.lock().unwrap() = KeysMode::Fail(Duration::from_millis(500));
+    let token = sign(&claims());
+    let statuses = tokio::join!(
+        list_status(&base, &token),
+        list_status(&base, &token),
+        list_status(&base, &token),
+        list_status(&base, &token),
+        list_status(&base, &token),
+    );
+    assert_eq!(statuses, (503, 503, 503, 503, 503));
+    assert_eq!(entra.state.hits.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn failed_refetch_keeps_cached_keys() {
+    let (entra, base) = spawn_both().await;
+    assert_eq!(list_status(&base, &sign(&claims())).await, 200);
+    *entra.state.mode.lock().unwrap() = KeysMode::Fail(Duration::ZERO);
+    let key2 = sign_with(&claims(), "key2", KEY2_PEM);
+    assert_eq!(list_status(&base, &key2).await, 503);
+    assert_eq!(list_status(&base, &key2).await, 503);
+    assert_eq!(list_status(&base, &sign(&claims())).await, 200);
+    assert_eq!(entra.state.hits.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn fetch_does_not_delay_a_cached_key() {
+    let (entra, base) = spawn_both().await;
+    assert_eq!(list_status(&base, &sign(&claims())).await, 200);
+    let release = Arc::new(Notify::new());
+    *entra.state.mode.lock().unwrap() = KeysMode::Block(release.clone());
+    let pending = tokio::spawn({
+        let base = base.clone();
+        async move { list_status(&base, &sign_with(&claims(), "key2", KEY2_PEM)).await }
+    });
+    while entra.state.hits.load(Ordering::SeqCst) < 2 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // Well under the 5 s the blocked fetch takes to time out.
+    let token = sign(&claims());
+    let limit = Duration::from_secs(2);
+    let cached = tokio::time::timeout(limit, list_status(&base, &token));
+    assert_eq!(cached.await, Ok(200));
+    release.notify_one();
+    assert_eq!(pending.await.unwrap(), 401);
 }
 
 /// Copies `dir` on the first fetch, then reports no change. Counts fetches.
