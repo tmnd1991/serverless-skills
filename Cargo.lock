@@ -2693,7 +2693,7 @@ dependencies = [
  "serde_path_to_error",
  "sha2",
  "subtle",
- "syn 2.0.119",
+ "syn 3.0.10",
  "tar",
  "tempfile",
  "tokio",
