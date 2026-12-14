@@ -15,7 +15,7 @@ folder of **Agent Skills** (SEP-2640), deployed to **AWS Lambda** with Terraform
 
 ```
 Client ──HTTPS──▶ Function URL (auth NONE, BUFFERED)
-                    └─▶ LWA extension ──▶ bootstrap (axum on :8080)
+                    └─▶ LWA extension ──▶ skills-server (axum on :8080)
                                             ├─ POST /mcp             Bearer token (static or Entra)
                                             ├─ GET  /bundle/{name}   signed URL
                                             └─ GET  /healthz, /version   open

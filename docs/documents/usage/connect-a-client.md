@@ -24,8 +24,11 @@ or remove `?skills=` to choose which skills the project sees:
 be committed without the token. Each user sets it once:
 
 ```bash
-export SKILLS_MCP_TOKEN=$(terraform -chdir=terraform output -raw bearer_token)
+export SKILLS_MCP_TOKEN=$(aws secretsmanager get-secret-value --secret-id "$(terraform -chdir=terraform output -raw bearer_token_secret)" --query SecretString --output text)
 ```
+
+This needs `secretsmanager:GetSecretValue` on the secret and access to the Terraform state. Add
+`--region` if your AWS CLI default is not the region of the deployment.
 
 ## With Entra ID
 

@@ -358,7 +358,7 @@
           "Claude Code reads oauth. VS Code GitHub Copilot reads oauthClientId and auth.redirectPort. Keep both, so one file works in both clients. The browser opens for the Entra login on first use.";
       } else {
         out.extraLabel.textContent = "Each user sets the token once";
-        out.extra.textContent = "export SKILLS_MCP_TOKEN=$(terraform -chdir=terraform output -raw bearer_token)";
+        out.extra.textContent = 'export SKILLS_MCP_TOKEN=$(aws secretsmanager get-secret-value --secret-id "$(terraform -chdir=terraform output -raw bearer_token_secret)" --query SecretString --output text)';
         out.note.textContent =
           "Claude Code expands ${SKILLS_MCP_TOKEN} from the environment when it starts, so you can commit the file without the token.";
       }

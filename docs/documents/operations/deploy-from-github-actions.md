@@ -36,5 +36,5 @@ Set it up before the first run:
 
 The deploy role cannot change IAM, change the skills bucket, or create and delete resources. A
 deploy that needs this fails with `AccessDenied`. Run `./scripts/deploy.sh --no-skills` from your
-workstation instead. The role can read the Terraform state, which contains the bearer token and
-the bundle signing key.
+workstation instead. The same applies to a secret rotation. The role cannot read
+the bearer token or the bundle signing key: the Terraform refresh needs only their metadata.

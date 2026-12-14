@@ -19,7 +19,7 @@ The server reads its configuration from environment variables.
 | `SKILLS_REFRESH_SECS` | `60` | S3 mode: minimum seconds between update checks. `0` means cold start only. |
 | `SKILLS_REFRESH_WAIT_MS` | `300` | S3 mode: how long a request waits for a running update before it is served with the current skills. |
 | `SKILLS_FETCH_TIMEOUT_SECS` | `5` | S3 mode: S3 connect/read timeout. A whole refresh is capped at twice this. |
-| `SKILLS_START_TIMEOUT_SECS` | `8` | S3 mode: how long a cold start waits for the tarballs. Keep it below the Lambda timeout: Terraform sets it to `timeout` - 2. See [Skills from S3](skills-from-s3.md). |
+| `SKILLS_START_TIMEOUT_SECS` | `8` | S3 mode: how long a cold start waits for the tarballs. Keep it below the Lambda timeout: Terraform sets it to `timeout` - 4. See [Skills from S3](skills-from-s3.md). |
 | `SKILLS_MAX_MB` | 30% of memory | S3 mode: most MB of files all skills tarballs together may unpack to. Unset, it is 30% of `AWS_LAMBDA_FUNCTION_MEMORY_SIZE` (76 at 256 MB), or no limit outside Lambda. Must be above 0. See [Skill set size](skills-from-s3.md#skill-set-size). |
 | `PORT` | `8080` | Listen port. |
 | `MCP_ALLOWED_HOSTS` | loopback | `Host` header allowlist used by rmcp against DNS rebinding. Unset means `localhost`/`127.0.0.1`/`::1`, `*` means any host, or give a comma-separated list. |
@@ -27,3 +27,17 @@ The server reads its configuration from environment variables.
 
 Set all four `ENTRA_*` vars or none. With only some set, the server refuses to start and names
 the missing ones.
+
+## Secrets on Lambda
+
+On Lambda, the launcher script `lambda/bootstrap` sets `MCP_BEARER_TOKEN` and `BUNDLE_SIGNING_KEY`. It
+reads them from Secrets Manager at cold start, then starts the server. Terraform sets the variables
+that the launcher reads. All four are required. The server does not read them.
+
+| Var | Meaning |
+|---|---|
+| `MCP_BEARER_TOKEN_SECRET_ARN`, `MCP_BEARER_TOKEN_SECRET_VERSION` | ARN and version ID of the secret that holds `MCP_BEARER_TOKEN` |
+| `BUNDLE_SIGNING_KEY_SECRET_ARN`, `BUNDLE_SIGNING_KEY_SECRET_VERSION` | ARN and version ID of the secret that holds `BUNDLE_SIGNING_KEY` |
+
+The secrets must be alphanumeric. If a variable is missing, or a secret cannot be read within 2 s, the
+launcher names it in the function log and the cold start fails.

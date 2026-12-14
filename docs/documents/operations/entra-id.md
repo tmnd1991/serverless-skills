@@ -76,7 +76,7 @@ entra_required_role = "Skills.Reader"
 entra_scope         = "api://<api client id>/skills.read"
 ```
 
-Terraform still generates the static token and sets `MCP_BEARER_TOKEN`. Locally, set the
+Terraform still generates the static token, and the function still accepts it. Locally, set the
 `ENTRA_*` env vars instead.
 
 Then connect the client: see [Connect a client](../usage/connect-a-client.md#with-entra-id).

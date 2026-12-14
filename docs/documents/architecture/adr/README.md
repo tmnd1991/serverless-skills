@@ -8,3 +8,4 @@
 | [0004](0004-keep-oauth-pass-through-for-entra-refresh.md) | Keep the OAuth pass-through and advertise `offline_access` in both metadata documents | accepted | 2026-12-11 |
 | [0005](0005-several-skill-archives.md) | Serve several skill archives, each one skill set, with no skill in common | accepted | 2026-12-12 |
 | [0006](0006-discover-skill-archives-by-s3-prefix.md) | Discover skill archives by listing an S3 prefix | accepted | 2026-12-13 |
+| [0007](0007-secrets-in-secrets-manager.md) | Keep secrets in Secrets Manager and load them with a launcher script | accepted | 2026-12-14 |

@@ -19,8 +19,9 @@ locals {
   skills_s3_env = merge(local.skills_uri_env, {
     SKILLS_REFRESH_SECS    = tostring(var.skills_refresh_secs)
     SKILLS_REFRESH_WAIT_MS = tostring(var.skills_refresh_wait_ms)
-    # Leaves 2 s of the Lambda timeout to answer the request that caused the cold start.
-    SKILLS_START_TIMEOUT_SECS = tostring(max(1, var.timeout - 2))
+    # Leaves 2 s of the Lambda timeout for lambda/bootstrap to read the secrets, and
+    # 2 s to answer the request that caused the cold start.
+    SKILLS_START_TIMEOUT_SECS = tostring(max(1, var.timeout - 4))
   }, var.skills_max_mb == null ? {} : { SKILLS_MAX_MB = tostring(var.skills_max_mb) })
   # Unpacked-size limit, as the server computes it (30% of memory unless overridden).
   skills_limit_mb = coalesce(var.skills_max_mb, floor(var.memory_size * 3 / 10))
@@ -40,8 +41,8 @@ locals {
 
 check "dist_built" {
   assert {
-    condition     = fileexists("${var.dist_dir}/bootstrap")
-    error_message = "${var.dist_dir}/bootstrap not found: run scripts/build.sh first."
+    condition     = fileexists("${var.dist_dir}/bootstrap") && fileexists("${var.dist_dir}/skills-server")
+    error_message = "${var.dist_dir}/bootstrap or ${var.dist_dir}/skills-server not found: run scripts/build.sh first."
   }
 }
 
@@ -51,17 +52,47 @@ data "archive_file" "lambda" {
   output_path = "${path.module}/build/${var.function_name}.zip"
 }
 
-# --- Auth token -----------------------------------------------------------------
+# --- Secrets --------------------------------------------------------------------
+# The values exist only in Secrets Manager: ephemeral resources and write-only
+# arguments never reach the state or a plan file. Each run generates new values,
+# but they are stored only when a secret version is created. To rotate, replace
+# the version: terraform apply -replace=aws_secretsmanager_secret_version.bearer
+# lambda/bootstrap reads only alphanumeric values. terraform/bootstrap/main.tf
+# repeats the secret names.
 
-resource "random_password" "bearer" {
+ephemeral "random_password" "bearer" {
   length  = 48
   special = false
 }
 
+resource "aws_secretsmanager_secret" "bearer" {
+  name                    = "${var.function_name}/bearer-token"
+  description             = "Static bearer token of /mcp."
+  recovery_window_in_days = 0 # a new value is as good as the old one
+}
+
+resource "aws_secretsmanager_secret_version" "bearer" {
+  secret_id                = aws_secretsmanager_secret.bearer.id
+  secret_string_wo         = ephemeral.random_password.bearer.result
+  secret_string_wo_version = 1
+}
+
 # HMAC key that signs the /bundle download URLs.
-resource "random_password" "bundle_key" {
+ephemeral "random_password" "bundle_key" {
   length  = 48
   special = false
+}
+
+resource "aws_secretsmanager_secret" "bundle_key" {
+  name                    = "${var.function_name}/bundle-signing-key"
+  description             = "HMAC key that signs the /bundle download URLs."
+  recovery_window_in_days = 0
+}
+
+resource "aws_secretsmanager_secret_version" "bundle_key" {
+  secret_id                = aws_secretsmanager_secret.bundle_key.id
+  secret_string_wo         = ephemeral.random_password.bundle_key.result
+  secret_string_wo_version = 1
 }
 
 # --- IAM ------------------------------------------------------------------------
@@ -84,6 +115,22 @@ resource "aws_iam_role" "lambda" {
 resource "aws_iam_role_policy_attachment" "basic" {
   role       = aws_iam_role.lambda.name
   policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+data "aws_iam_policy_document" "secrets_read" {
+  statement {
+    actions = ["secretsmanager:GetSecretValue"]
+    resources = [
+      aws_secretsmanager_secret.bearer.arn,
+      aws_secretsmanager_secret.bundle_key.arn,
+    ]
+  }
+}
+
+resource "aws_iam_role_policy" "secrets_read" {
+  name   = "secrets-read"
+  role   = aws_iam_role.lambda.id
+  policy = data.aws_iam_policy_document.secrets_read.json
 }
 
 # --- Skills bucket (skills_source = "s3") ---------------------------------------
@@ -168,15 +215,19 @@ resource "aws_lambda_function" "server" {
 
   environment {
     variables = merge(local.skills_env, local.entra_env, {
-      # LWA: the app (bootstrap) listens on this port; LWA proxies to it.
+      # LWA: the app (skills-server) listens on this port; LWA proxies to it.
       AWS_LWA_PORT                 = "8080"
       PORT                         = "8080"
       AWS_LWA_READINESS_CHECK_PATH = "/healthz"
-      MCP_BEARER_TOKEN             = random_password.bearer.result
-      BUNDLE_SIGNING_KEY           = random_password.bundle_key.result
-      BUNDLE_URL_TTL_SECS          = tostring(var.bundle_url_ttl_secs)
-      MCP_ALLOWED_HOSTS            = var.allowed_hosts
-      RUST_LOG                     = var.log_level
+      # lambda/bootstrap reads these versions and exports MCP_BEARER_TOKEN and
+      # BUNDLE_SIGNING_KEY. A new version replaces every warm instance.
+      MCP_BEARER_TOKEN_SECRET_ARN       = aws_secretsmanager_secret.bearer.arn
+      MCP_BEARER_TOKEN_SECRET_VERSION   = aws_secretsmanager_secret_version.bearer.version_id
+      BUNDLE_SIGNING_KEY_SECRET_ARN     = aws_secretsmanager_secret.bundle_key.arn
+      BUNDLE_SIGNING_KEY_SECRET_VERSION = aws_secretsmanager_secret_version.bundle_key.version_id
+      BUNDLE_URL_TTL_SECS               = tostring(var.bundle_url_ttl_secs)
+      MCP_ALLOWED_HOSTS                 = var.allowed_hosts
+      RUST_LOG                          = var.log_level
     })
   }
 
@@ -188,6 +239,7 @@ resource "aws_lambda_function" "server" {
   depends_on = [
     aws_iam_role_policy_attachment.basic,
     aws_iam_role_policy.skills_read,
+    aws_iam_role_policy.secrets_read,
     aws_cloudwatch_log_group.lambda,
   ]
 }

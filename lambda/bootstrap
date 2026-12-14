@@ -1,0 +1,40 @@
+#!/bin/bash
+# Lambda entry point: reads the bearer token and the bundle signing key from
+# Secrets Manager, exports them and becomes the server. The server itself knows
+# nothing about Secrets Manager.
+set -euo pipefail
+
+: "${MCP_BEARER_TOKEN_SECRET_ARN:?}" "${MCP_BEARER_TOKEN_SECRET_VERSION:?}"
+: "${BUNDLE_SIGNING_KEY_SECRET_ARN:?}" "${BUNDLE_SIGNING_KEY_SECRET_VERSION:?}"
+ENDPOINT=${AWS_ENDPOINT_URL_SECRETS_MANAGER:-https://secretsmanager.$AWS_REGION.amazonaws.com}
+
+fetch() { # $1=secret ARN  $2=version ID
+  local response
+  # Terraform generates alphanumeric secrets, so the JSON string has no escapes.
+  local secret='"SecretString" *: *"([A-Za-z0-9]+)"' error='"__type" *: *"([^"]*)"'
+  # The credentials go through stdin: arguments are visible in the process list.
+  response=$(printf 'user = "%s:%s"\nheader = "X-Amz-Security-Token: %s"\n' \
+    "$AWS_ACCESS_KEY_ID" "$AWS_SECRET_ACCESS_KEY" "$AWS_SESSION_TOKEN" |
+    curl -sS --max-time 2 -K - --aws-sigv4 "aws:amz:$AWS_REGION:secretsmanager" \
+      -H 'X-Amz-Target: secretsmanager.GetSecretValue' \
+      -H 'Content-Type: application/x-amz-json-1.1' \
+      -d "{\"SecretId\":\"$1\",\"VersionId\":\"$2\"}" "$ENDPOINT/") || true
+  if [[ $response =~ $secret ]]; then
+    echo "${BASH_REMATCH[1]}"
+    return
+  fi
+  # Only the error type: the rest of the response can hold sensitive data.
+  [[ $response =~ $error ]] || true
+  echo "cannot read secret $1 version $2: ${BASH_REMATCH[1]:-no usable answer}" >&2
+  return 1
+}
+
+# Both at once. A failed fetch writes nothing, so its read fails and ends the script.
+exec 3< <(fetch "$MCP_BEARER_TOKEN_SECRET_ARN" "$MCP_BEARER_TOKEN_SECRET_VERSION")
+exec 4< <(fetch "$BUNDLE_SIGNING_KEY_SECRET_ARN" "$BUNDLE_SIGNING_KEY_SECRET_VERSION")
+read -r MCP_BEARER_TOKEN <&3
+read -r BUNDLE_SIGNING_KEY <&4
+exec 3<&- 4<&-
+export MCP_BEARER_TOKEN BUNDLE_SIGNING_KEY
+
+exec "$LAMBDA_TASK_ROOT/skills-server"

@@ -8,10 +8,9 @@ output "mcp_endpoint" {
   value       = "${trimsuffix(aws_lambda_function_url.server.function_url, "/")}/mcp"
 }
 
-output "bearer_token" {
-  description = "Bearer token for the Authorization header. Read with: terraform output -raw bearer_token"
-  value       = random_password.bearer.result
-  sensitive   = true
+output "bearer_token_secret" {
+  description = "Secrets Manager name of the bearer token for the Authorization header. Read the token with: aws secretsmanager get-secret-value --secret-id <name> --query SecretString --output text"
+  value       = aws_secretsmanager_secret.bearer.name
 }
 
 output "function_name" {

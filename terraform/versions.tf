@@ -1,5 +1,5 @@
 terraform {
-  required_version = ">= 1.10"
+  required_version = ">= 1.11"
 
   required_providers {
     aws = {
@@ -12,13 +12,13 @@ terraform {
     }
     random = {
       source  = "hashicorp/random"
-      version = "~> 3.6"
+      version = "~> 3.7"
     }
   }
 
   # Bucket and region come from the git-ignored s3.tfbackend (see s3.tfbackend.example):
   # terraform init -backend-config=s3.tfbackend
-  # The bucket is created outside this module. The state holds the bearer token.
+  # The bucket is created outside this module.
   backend "s3" {
     key          = "skills-server/terraform.tfstate"
     use_lockfile = true

@@ -13,6 +13,11 @@ locals {
   function_role = "arn:aws:iam::${local.account_id}:role/${var.function_name}-role"
   log_group_arn = "arn:aws:logs:${var.region}:${local.account_id}:log-group:/aws/lambda/${var.function_name}"
   skills_bucket = coalesce(var.skills_bucket, "${var.function_name}-skills-${local.account_id}")
+  # Secret names in terraform/main.tf. Secrets Manager ends each ARN with "-" and six random characters.
+  secret_arns = [
+    for name in ["bearer-token", "bundle-signing-key"] :
+    "arn:aws:secretsmanager:${var.region}:${local.account_id}:secret:${var.function_name}/${name}-??????"
+  ]
   # key of the s3 backend in terraform/versions.tf
   state_arn = "arn:aws:s3:::${var.state_bucket}/skills-server/terraform.tfstate"
 }
@@ -131,6 +136,17 @@ data "aws_iam_policy_document" "deploy" {
       "s3:ListTagsForResource",
     ]
     resources = ["arn:aws:s3:::${local.skills_bucket}"]
+  }
+  # What the Terraform refresh calls. It never reads the values, and neither can
+  # this role. A rotation needs admin credentials.
+  statement {
+    sid = "SecretsMetadata"
+    actions = [
+      "secretsmanager:DescribeSecret",
+      "secretsmanager:GetResourcePolicy",
+      "secretsmanager:ListSecretVersionIds",
+    ]
+    resources = local.secret_arns
   }
 }
 

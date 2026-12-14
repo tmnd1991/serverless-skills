@@ -63,6 +63,7 @@ flowchart LR
     s3[("Amazon S3<br/>skills bucket<br/>(S3 mode only)")]
     cw["Amazon CloudWatch Logs"]
     ci["Skills repo CI<br/>(optional publisher)"]
+    sm["AWS Secrets Manager<br/>(token, signing key)"]
     entra["Microsoft Entra ID<br/>(optional)"]
     user["User<br/>(holds the app role)"]
 
@@ -74,6 +75,7 @@ flowchart LR
     maint -- "upload skills.tar.gz" --> s3
     ci -- "upload skills.tar.gz" --> s3
     server -- "GetObject (If-None-Match)" --> s3
+    server -- "GetSecretValue (cold start)" --> sm
     server -- "logs" --> cw
 ```
 
@@ -87,6 +89,7 @@ flowchart LR
 | Maintainer | Person | Builds the artifact, runs Terraform, rotates the token and publishes skills. |
 | Skills repo CI | System | Optional. A pipeline in a separate skills repo that uploads the tarball to S3 (examples: [GitHub Actions](documents/operations/skills-from-s3.md#publish-from-ci), [GitLab](documents/operations/publish-from-gitlab.md)). For GitLab, `terraform/bootstrap/` can create the OIDC provider and the publish role. |
 | Amazon S3 | System | Holds the versioned skills tarball in S3 mode. |
+| AWS Secrets Manager | System | Holds the static bearer token and the bundle signing key. Terraform generates both. |
 | Amazon CloudWatch Logs | System | Receives the function logs (14-day retention). |
 
 # 3. Level 2 — Containers
@@ -98,11 +101,13 @@ flowchart LR
         url["Lambda Function URL<br/>auth NONE, BUFFERED"]
         subgraph fn["Lambda function (provided.al2023, arm64)"]
             lwa["LWA extension<br/>(layer)"]
-            app["bootstrap<br/>axum + rmcp on :8080"]
+            boot["bootstrap<br/>(launcher script)"]
+            app["skills-server<br/>axum + rmcp on :8080"]
             tmp[("/tmp/skills<br/>(S3 mode)")]
             task[("/var/task/skills<br/>(bundled mode)")]
         end
         s3[("S3 bucket<br/>skills.tar.gz, versioned")]
+        sm["Secrets Manager<br/>token, signing key"]
         logs["CloudWatch log group"]
     end
     entra["Microsoft Entra ID<br/>(optional)"]
@@ -111,6 +116,8 @@ flowchart LR
     app -- "GET JWKS (lazy)<br/>POST token (pass-through)" --> entra
     url --> lwa
     lwa -- "HTTP :8080<br/>readiness: GET /healthz" --> app
+    boot -- "GetSecretValue" --> sm
+    boot -- "exec" --> app
     app -- "load at cold start" --> task
     app -- "GetObject" --> s3
     app -- "unpack" --> tmp
@@ -123,8 +130,10 @@ flowchart LR
 |---|---|---|
 | Function URL | AWS Lambda Function URL (`NONE`, `BUFFERED`) | Public HTTPS endpoint. No AWS auth; the app checks the token. |
 | LWA extension | AWS Lambda Web Adapter, arm64 layer (version set in `lwa_layer_version`, kept current by Renovate) | Turns Lambda invocations into HTTP requests to the app on port 8080. Waits for `/healthz` before it sends traffic. |
-| bootstrap | Rust, axum 0.8, rmcp 3.12 | The MCP server. Routes: `GET /healthz` (open), `GET /version` (open, build git SHA; with `Accept: application/json` also the loaded and pending archives), `POST /mcp` (static or Entra bearer token), `GET /bundle/{name}` (open; a signed URL replaces the token). Only with Entra configured, open: `GET /.well-known/oauth-protected-resource`, `GET /.well-known/oauth-protected-resource/mcp`, `GET /.well-known/oauth-authorization-server`, `GET /oauth/authorize` (`302` to Entra without `resource`), `POST /oauth/token` (forwarded to Entra without `resource`). Unknown paths answer `404`. Holds the skills catalog in memory. |
+| bootstrap (launcher) | Bash, `curl` (both in the `provided.al2023` image) | The Lambda entry point. Reads the bearer token and the bundle signing key from Secrets Manager, exports them as `MCP_BEARER_TOKEN` and `BUNDLE_SIGNING_KEY`, then replaces itself with `skills-server`. |
+| skills-server | Rust, axum 0.8, rmcp 3.12 | The MCP server. Routes: `GET /healthz` (open), `GET /version` (open, build git SHA; with `Accept: application/json` also the loaded and pending archives), `POST /mcp` (static or Entra bearer token), `GET /bundle/{name}` (open; a signed URL replaces the token). Only with Entra configured, open: `GET /.well-known/oauth-protected-resource`, `GET /.well-known/oauth-protected-resource/mcp`, `GET /.well-known/oauth-authorization-server`, `GET /oauth/authorize` (`302` to Entra without `resource`), `POST /oauth/token` (forwarded to Entra without `resource`). Unknown paths answer `404`. Holds the skills catalog in memory. |
 | Skills bucket | Amazon S3, versioning on, public access blocked | Stores `skills.tar.gz` in S3 mode. Created only when `skills_source = "s3"`. |
+| Secrets | AWS Secrets Manager, default `aws/secretsmanager` key | `<function_name>/bearer-token` and `<function_name>/bundle-signing-key`. |
 | Log group | CloudWatch Logs | `/aws/lambda/<function_name>`, 14-day retention. |
 
 ## 3.2 Inter-Container Communication
@@ -133,11 +142,12 @@ flowchart LR
 |---|---|---|---|
 | MCP client | Function URL | HTTPS, JSON-RPC (MCP Streamable HTTP) | `skills/list`, `skills/get`, `resources/list`, `resources/read`, `resources/directory/read`. `tools/list` answers an empty list (the server has no tools; Copilot calls it). |
 | Agent shell (`curl`) | Function URL | HTTPS `GET /bundle/{name}` with a signed URL | Downloads a skill's files as `tar.gz` ([ADR 0002](documents/architecture/adr/0002-skill-files-via-signed-bundle-url.md)) |
-| Function URL | LWA → bootstrap | Lambda invoke, then HTTP on `localhost:8080` | Request forwarding |
-| bootstrap | S3 | HTTPS, `GetObject` with `If-None-Match`; `ListObjectsV2` with `SKILLS_S3_PREFIX` | Cold-start download; conditional refresh (unchanged tarball costs one `304`); with a prefix, one listing per refresh |
-| bootstrap | CloudWatch Logs | stdout | JSON logs (`tracing`) |
-| bootstrap | Entra ID JWKS URL | HTTPS `GET`, 5 s timeout | Signing keys. Fetched on the first Entra token, cached per instance. An unknown `kid` causes a refetch. One fetch runs at a time. A successful refetch blocks new fetches for 5 minutes, a failed fetch for 30 s. |
-| bootstrap | Entra ID token endpoint | HTTPS `POST` form, 5 s timeout | `/oauth/token` pass-through. Relays Entra's status, `Content-Type` and body; `502` if Entra is unreachable. |
+| bootstrap (launcher) | Secrets Manager | HTTPS `GetSecretValue`, signed by `curl --aws-sigv4`, 2 s limit | Cold start: both secrets in parallel, each at the version ID in the function environment |
+| Function URL | LWA → skills-server | Lambda invoke, then HTTP on `localhost:8080` | Request forwarding |
+| skills-server | S3 | HTTPS, `GetObject` with `If-None-Match`; `ListObjectsV2` with `SKILLS_S3_PREFIX` | Cold-start download; conditional refresh (unchanged tarball costs one `304`); with a prefix, one listing per refresh |
+| skills-server | CloudWatch Logs | stdout | JSON logs (`tracing`) |
+| skills-server | Entra ID JWKS URL | HTTPS `GET`, 5 s timeout | Signing keys. Fetched on the first Entra token, cached per instance. An unknown `kid` causes a refetch. One fetch runs at a time. A successful refetch blocks new fetches for 5 minutes, a failed fetch for 30 s. |
+| skills-server | Entra ID token endpoint | HTTPS `POST` form, 5 s timeout | `/oauth/token` pass-through. Relays Entra's status, `Content-Type` and body; `502` if Entra is unreachable. |
 
 ## 3.3 Level 3 — Code Structure
 
@@ -147,6 +157,7 @@ Lambda runs.
 | Module | Responsibility | Boundaries |
 |---|---|---|
 | `build.rs` | Generates the Rust types of `skillset.yaml` from its JSON Schema with typify. | Build time only. |
+| `lambda/bootstrap` | The launcher (§ 3.1). Stops the start if a variable is missing or a secret cannot be read, and names it on stderr. | The only code that knows about Secrets Manager. Accepts alphanumeric secrets only. Prints no secret and no response body. |
 | `src/main.rs` | Reads env vars, builds `Auth` (fails on no mechanism or a partial `ENTRA_*` set), derives the Entra URLs from `ENTRA_TENANT_ID`, picks bundled or S3 mode and one or several archives (`SKILLS_*_URI(S)`, `SKILLS_DIR(S)`), loads the catalog once, serves on `0.0.0.0:$PORT`, handles SIGTERM/Ctrl-C. | The only place that reads env vars, except AWS region and credentials, which `S3Source::sdk_config` resolves through `aws_config` once for all archives. No request logic. |
 | `src/lib.rs` | `SkillServer` (rmcp `ServerHandler`), `build_router` (routes, transport config, middleware, `/version`), `load_catalog` and `load_catalogs` (directories), `AllowedHosts`, `AppConfig` (`auth: Auth`, `allowed_hosts`, `bundle: BundleConfig`), `GIT_SHA`. Re-exports `ArchiveConfig`, `Auth`, `BearerToken`, `BoxFuture`, `BundleConfig`, `Catalog`, `EntraConfig`, `Discovery`, `Fetched`, `MAX_ARCHIVES`, `RefreshConfig`, `Refresher`, `S3Prefix`, `S3Source`, `SigningKey` and `SkillSource`. | Owns the HTTP and MCP contract. Each request takes one snapshot of the catalog and reads only from it. Depends on `auth`, `bundle`, `catalog`, `entra`, `filter`, `http`, `keys`, `oauth`, `refresh`, `skillset`, `source` and `validate`, which are private modules. |
 | `src/auth.rs` | `BearerToken` newtype (non-empty, `Debug` prints `[REDACTED]`), the `Auth` enum (`Static`, `Entra`, `Both`) and the `require_auth` middleware: static token first (constant-time compare), then Entra. Maps outcomes to `401`, `403` and `503`. | Knows nothing about MCP or skills. |
@@ -163,6 +174,7 @@ Lambda runs.
 | `src/source.rs` | `SkillSource` trait (`id`, `fetch(etag, dest, max_bytes)`), `Fetched` and `S3Source`. `Discovery` trait (`id`, `list(limit)`) and `S3Prefix`, which lists `*.tar.gz` directly under a prefix. Unpacks the S3 response stream safely into the directory it is given (no tarball on disk). Refuses a tarball whose regular files exceed the byte budget. | Extension point for new skill sources. Knows nothing about MCP, skill sets or where the directory lives. |
 | `tests/http.rs` | Starts the real router on a random port. Checks open routes, static and Entra auth against a fake Entra server (JWKS and token endpoint), the OAuth routes, `skills/list`, `resources/read`, the filter, the skill set manifest, several skill sets with `@skillset`, and `/version` with a pending archive. Signs tokens with the test-only keys in `tests/fixtures/entra/`. | Uses the public library API only. |
 | `tests/bundle.rs` | Integration test of the signed bundle download and the `SKILL.md` block. | Uses the public library API only. |
+| `tests/bootstrap.rs` | Runs `lambda/bootstrap` against a fake Secrets Manager and a stub server. | Does not use the library. |
 | `tests/usage_log.rs` | Integration test of the `skill used` log line, in its own binary so no other test hits the callsite. | Uses the public library API only. |
 
 Middleware order on `/mcp`: `require_auth` runs first, then `refresh` (S3 mode with `SKILLS_REFRESH_SECS` > 0), then
@@ -219,7 +231,7 @@ Invariants:
 flowchart TB
     subgraph dev["Maintainer workstation"]
         build["scripts/build.sh<br/>(nix-shell, cargo lambda --arm64)"]
-        dist[("dist/<br/>bootstrap, skills/")]
+        dist[("dist/<br/>bootstrap, skills-server, skills/")]
         tf["terraform/<br/>S3 state"]
         build --> dist --> tf
     end
@@ -227,12 +239,14 @@ flowchart TB
         fn["Lambda function + LWA layer"]
         furl["Function URL"]
         role["IAM role"]
+        secrets["Secrets<br/>(Secrets Manager)"]
         bucket[("Skills bucket<br/>(S3 mode)")]
         lg["Log group"]
     end
     tf -- "archive_file zip + apply" --> fn
     tf --> furl
     tf --> role
+    tf --> secrets
     tf --> bucket
     tf --> lg
 ```
@@ -241,7 +255,7 @@ flowchart TB
 |---|---|---|
 | Maintainer workstation | Build toolchain, Terraform | `scripts/deploy.sh` runs `build.sh`, then `terraform apply`, then prints `/version`. It never uploads skills. |
 | GitHub Actions (`deploy.yml`) | Build toolchain, Terraform | Runs `scripts/deploy.sh --no-skills` for `main` after approval in the `production` environment. Gets AWS credentials through OIDC. |
-| AWS Lambda (one function, default name `skills-server`) | LWA layer, `bootstrap`, bundled `skills/` (bundled mode) | Zip built from `dist/`. `source_code_hash` redeploys on any binary or skill change. |
+| AWS Lambda (one function, default name `skills-server`) | LWA layer, `bootstrap`, `skills-server`, bundled `skills/` (bundled mode) | Zip built from `dist/`. `source_code_hash` redeploys on any binary or skill change. |
 | Lambda Function URL | — | `authorization_type = NONE`, plus the two resource-policy statements a public URL needs (`lambda:InvokeFunctionUrl`, `lambda:InvokeFunction` via URL). |
 | S3 (S3 mode) | Skills tarball | Private, versioned. Rollback = restore an older object version. Publish once after the first apply, or cold starts fail. |
 
@@ -268,8 +282,8 @@ flowchart TB
 - **Dependency gates:** cargo-deny (`deny.toml`), cargo-machete, both from `shell.nix`.
   `deny.toml` allows MPL-2.0 only for `version-ranges`, a build-time dependency of typify.
   cargo-machete ignores `regress` and `json-serde`, which only the generated code uses.
-- **Infrastructure:** Terraform ≥ 1.10, providers `aws ~> 6.0`, `archive ~> 2.4`,
-  `random ~> 3.6`.
+- **Infrastructure:** Terraform ≥ 1.11, providers `aws ~> 6.0`, `archive ~> 2.4`,
+  `random ~> 3.7`.
 - **Runtime:** AWS Lambda `provided.al2023` arm64, AWS Lambda Web Adapter layer.
 
 # 6. Cross-Cutting Concerns
@@ -290,9 +304,13 @@ flowchart TB
   `x-amzn-Remapped-www-authenticate`, so deployed clients see neither `resource_metadata` nor
   `insufficient_scope`. They find the login through the `/.well-known` routes instead
   ([fact](facts/aws-lambda/function-url-remaps-www-authenticate-header.md)).
-- **Token lifecycle:** Terraform generates a random 48-character static token (`random_password`)
-  and passes it as `MCP_BEARER_TOKEN`. Rotate with
-  `terraform apply -replace=random_password.bearer`. Clients should read it from an env var
+- **Secret storage:** the static token and the bundle signing key live only in Secrets Manager.
+  Terraform generates them as ephemeral values and stores them through write-only arguments, so
+  they are in neither its state nor the function configuration, which holds ARNs and version IDs.
+  A rotation changes the version ID, so Lambda replaces
+  every warm instance.
+- **Token lifecycle:** the static token has 48 random characters. Rotate it with
+  `terraform apply -replace=aws_secretsmanager_secret_version.bearer`. Clients should read it from an env var
   (see [Connect a client](documents/usage/connect-a-client.md)), so config files hold no secret. Entra tokens are issued
   and refreshed by Entra through the `/oauth/token` pass-through. The metadata `scopes_supported`
   adds `offline_access` to `ENTRA_SCOPE`, so clients get a refresh token and log in once instead of
@@ -306,14 +324,16 @@ flowchart TB
   (required, at least 32 bytes). The server compares it in constant time, then checks `exp`
   (`BUNDLE_URL_TTL_SECS`, default 300). A bad, missing or expired link answers `403` with an empty
   body; an unknown skill answers `404`. The URL is a bearer credential until `exp`. Terraform
-  generates the key; rotate it with `terraform apply -replace=random_password.bundle_key`.
+  generates the key; rotate it with
+  `terraform apply -replace=aws_secretsmanager_secret_version.bundle_key`.
 - **OAuth pass-through:** `/oauth/authorize` and `/oauth/token` drop `resource` and reach only the
   configured tenant's endpoints. The token route accepts at most 16 KiB and logs only the
   response status. Advertised URLs come from the request `Host`; token validation does not depend
   on them.
 - **DNS rebinding:** rmcp checks the `Host` header against `MCP_ALLOWED_HOSTS`. Default on
   Lambda is `*`; it can be pinned to the Function URL host after the first apply.
-- **IAM:** the role has only `AWSLambdaBasicExecutionRole`. S3 mode adds `s3:GetObject` on the
+- **IAM:** the role has `AWSLambdaBasicExecutionRole` and `secretsmanager:GetSecretValue` on the
+  two secrets. S3 mode adds `s3:GetObject` on the
   single tarball key.
 - **Archive safety:** only regular files and the directories that hold them are unpacked. Symlinks, hardlinks and
   paths that escape the root are skipped.
@@ -341,13 +361,17 @@ flowchart TB
 - A refresh is capped at `2 × SKILLS_FETCH_TIMEOUT_SECS`. An archive that is not done by then
   counts as failed, and the others are still applied. A request waits at most
   `SKILLS_REFRESH_WAIT_MS` for it, then is served with the current skills.
-- A cold start is capped at `SKILLS_START_TIMEOUT_SECS` (default 8; Terraform sets `timeout` - 2).
+- Loading the skills at cold start is capped at `SKILLS_START_TIMEOUT_SECS` (default 8; Terraform
+  sets `timeout` - 4, because the launcher can take 2 s first).
   An archive that is not loaded by then counts as not fetched.
 - In prefix mode both caps include the listing. A listing that is not done in time counts as failed.
 - Unpacking goes to a new directory and is served only if the whole snapshot is valid; a refused
   version's directory is deleted.
 - Memory: `SKILLS_MAX_MB` (default 30% of `memory_size`) refuses a tarball that would not fit
   twice in memory, instead of an out-of-memory kill ([Skill set size](documents/operations/skills-from-s3.md#skill-set-size)).
+- A cold start fails if a secret cannot be read
+  ([Secrets on Lambda](documents/operations/configuration.md#secrets-on-lambda)). The next request
+  runs a fresh cold start. Warm instances do not need Secrets Manager.
 - Cold start in S3 mode fails if no tarball can be fetched: the process exits before it
   listens and the request gets a 5xx. This is accepted. Lambda keeps no failed init, so the next
   request runs a fresh cold start, and the first one after a tarball is published (or S3 is
@@ -368,7 +392,7 @@ revised decisions as ADRs with the `lab-architecture-decision-records` skill.
 | D1 | Rust with rmcp as the MCP SDK | Accepted | Official Rust SDK; its `skills-fs` feature provides the SEP-2640 skills catalog. |
 | D2 | AWS Lambda + Lambda Web Adapter + Function URL | Accepted | The server stays a plain axum app that runs the same locally and on Lambda. A Function URL gives HTTPS without API Gateway. |
 | D3 | Stateless MCP transport with JSON responses | Accepted | Protocol `2026-07-28` has no sessions, each invocation can land on a new instance, and the Function URL buffers responses. |
-| D4 | Auth checked in the app; Function URL auth `NONE`. Static bearer token, Entra ID token with a required app role, or both | Accepted | MCP clients can send a header (`.mcp.json`); static token generated and rotated by Terraform; `/bundle` is the one open data route and uses a signed URL instead (D10). Entra via a stateless OAuth pass-through that strips `resource`: [ADR 0001](documents/architecture/adr/0001-entra-id-auth-via-oauth-pass-through.md). |
+| D4 | Auth checked in the app; Function URL auth `NONE`. Static bearer token, Entra ID token with a required app role, or both | Accepted | MCP clients can send a header (`.mcp.json`); static token generated and rotated by Terraform, stored in Secrets Manager (D14); `/bundle` is the one open data route and uses a signed URL instead (D10). Entra via a stateless OAuth pass-through that strips `resource`: [ADR 0001](documents/architecture/adr/0001-entra-id-auth-via-oauth-pass-through.md). |
 | D5 | Two skill sources: bundled (default) or S3 tarball | Accepted | Bundled is simplest. S3 changes skills without a redeploy (commit `dacd2f2`). |
 | D6 | Request-driven S3 refresh with a bounded wait | Accepted | Lambda freezes between invocations, so timers do not work; an idle function makes no S3 calls. |
 | D7 | Per-client `?skills=` filter: `@skillset` and skill globs add, `!` subtracts | Accepted | Lets each project choose its skills from one endpoint (PR #2). Tokens became additive in issue #43, so `@lab,simplify,glab` is a skill set plus two skills. Not access control. |
@@ -378,13 +402,14 @@ revised decisions as ADRs with the `lab-architecture-decision-records` skill.
 | D11 | An optional `skillset.yaml` at the skills root names and versions the skill set and may narrow its skills with globs | Accepted | The publisher, not each client, decides which skills a root serves: [ADR 0003](documents/architecture/adr/0003-skill-set-manifest.md). |
 | D12 | Several archives, each one skill set; no skill may be served by two of them; archives that cannot be fetched at cold start stay pending | Accepted | One tarball per team or purpose, checked as a whole before it is served: [ADR 0005](documents/architecture/adr/0005-several-skill-archives.md). |
 | D13 | `SKILLS_S3_PREFIX`: the server lists the archives under an S3 prefix on each refresh | Accepted | The publisher repository becomes the only list of skill sets: [ADR 0006](documents/architecture/adr/0006-discover-skill-archives-by-s3-prefix.md). |
+| D14 | The static token and the signing key live in Secrets Manager; a launcher script loads them, not the server | Accepted | They stay out of the function configuration and the Terraform state, and the server stays independent of AWS secret stores: [ADR 0007](documents/architecture/adr/0007-secrets-in-secrets-manager.md). |
 
 # 8. Risks and Technical Debt
 
 | ID | Type | Description | Severity | Mitigation |
 |---|---|---|---|---|
-| R1 | Risk | The Terraform state is in S3 and holds the bearer token and the bundle signing key in clear text: whoever reads the state bucket has both. Lost state also loses the deployment's tracking. | <!-- TODO(owner) --> | The state bucket is private, encrypted and versioned, and the backend locks the state. |
-| R2 | Risk | The static token is shared by all its clients. It has no per-client identity, revocation or audit. A leak exposes every skill until rotation. Terraform always sets it, also with Entra configured. | <!-- TODO(owner) --> | Use Entra ID for per-user identity and role-based revocation ([Entra ID](documents/operations/entra-id.md)). Rotate the static token with `-replace=random_password.bearer`. |
+| R1 | Risk | The Terraform state is in S3. Lost state loses the deployment's tracking. The state no longer holds the bearer token or the bundle signing key, but state versions from before the move to Secrets Manager hold the retired values in clear text. | <!-- TODO(owner) --> | The state bucket is private, encrypted and versioned, and the backend locks the state. The move replaced both secrets, so the old values no longer work. |
+| R2 | Risk | The static token is shared by all its clients. It has no per-client identity, revocation or audit. A leak exposes every skill until rotation. Terraform always sets it, also with Entra configured. | <!-- TODO(owner) --> | Use Entra ID for per-user identity and role-based revocation ([Entra ID](documents/operations/entra-id.md)). Rotate the static token with `-replace=aws_secretsmanager_secret_version.bearer`. |
 | R3 | Risk | Terraform sets `MCP_ALLOWED_HOSTS` to `*` by default, which disables the rmcp DNS-rebinding check. | <!-- TODO(owner) --> | Pin `allowed_hosts` to the Function URL host after the first apply ([Host allowlist](documents/operations/maintenance.md#host-allowlist)). |
 | R4 | Risk | S3 mode: cold starts fail until a tarball is published (with several, until at least one is), and whenever S3 is unreachable at cold start. With several tarballs, one that is missing stays pending: its skills are absent until a refresh finds it. Accepted: each failing request costs a cold start, and the first request after the tarball appears recovers (§ 6.3). | <!-- TODO(owner) --> | Publish the tarball right after the first apply. |
 | R8 | Risk | The whole skill tree is held in memory, twice during a refresh. At 256 MB this fits about 76 MB of skill files. `SKILLS_MAX_MB` covers all tarballs together. A larger set is refused: warm instances keep the old skills, cold starts fail. | <!-- TODO(owner) --> | `SKILLS_MAX_MB` bounds the unpacked size (default 30% of `memory_size`). Raise `memory_size` for larger skill sets. rmcp skips skills over its per-skill file/byte limits. |

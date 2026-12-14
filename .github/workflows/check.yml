@@ -23,7 +23,7 @@ jobs:
       - id: changes
         run: |
           # The files that scripts/check-full.sh reads. If git fails, the gates run.
-          if git diff --quiet HEAD^1 HEAD -- src tests skills schemas scripts terraform \
+          if git diff --quiet HEAD^1 HEAD -- src tests skills schemas scripts terraform lambda \
             build.rs shell.nix '*.toml' Cargo.lock .github/workflows/check.yml
           then echo "run=false" >> "$GITHUB_OUTPUT"
           else echo "run=true" >> "$GITHUB_OUTPUT"; fi
@@ -32,7 +32,7 @@ jobs:
       - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4
         if: steps.changes.outputs.run == 'true'
         with:
-          # Latest 1.x release; terraform/versions.tf requires >= 1.10.
+          # Latest 1.x release; it must satisfy terraform/versions.tf.
           terraform_version: "<2.0.0"
           # The wrapper only exposes step outputs; the script needs the plain binary.
           terraform_wrapper: false

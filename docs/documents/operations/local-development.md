@@ -40,8 +40,8 @@ Prerequisites: [Nix](https://nixos.org/download/). `build.sh` runs inside `nix-s
 pinned nixpkgs with cargo-lambda, Zig and rustup; `rust-toolchain.toml` adds the arm64 target).
 
 ```bash
-./scripts/build.sh               # → dist/bootstrap (arm64) and dist/skills/
-./scripts/build.sh --no-skills   # → dist/bootstrap only (S3 mode)
+./scripts/build.sh               # → dist/bootstrap, dist/skills-server (arm64) and dist/skills/
+./scripts/build.sh --no-skills   # → without dist/skills/ (S3 mode)
 ```
 
 ## Folders
@@ -55,8 +55,9 @@ The modules in `src/` and the tests are listed in
 | `tests/fixtures/skills/` | Test-only skills, with and without extra files |
 | `tests/fixtures/entra/` | Test-only RSA keys (PEM and JWK) to sign and verify Entra tokens in tests |
 | `skills/` | Skills to serve (sample: `hello`) |
-| `scripts/build.sh` | `cargo lambda build --release --arm64` → `dist/` (`bootstrap`, and `skills/` unless `--no-skills`) |
+| `lambda/bootstrap` | Lambda entry script: loads the secrets, then starts the server. Not used in local runs |
+| `scripts/build.sh` | `cargo lambda build --release --arm64` → `dist/` (`bootstrap`, `skills-server`, and `skills/` unless `--no-skills`) |
 | `scripts/deploy.sh` | `build.sh` + `terraform apply` (never uploads skills), then prints `/version` |
-| `terraform/` | Lambda, IAM role, Function URL with its permissions, log group, token, optional skills bucket |
+| `terraform/` | Lambda, IAM role, Function URL with its permissions, log group, secrets, optional skills bucket |
 | `terraform/bootstrap/` | One-time setup for CI: GitHub OIDC provider and deploy role, optional GitLab OIDC provider and skills publish role |
 | `site/` | GitHub Pages website (static, no build step), published by `.github/workflows/pages.yml` |

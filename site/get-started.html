@@ -75,7 +75,7 @@
           <div class="step__head"><h2 id="before-title">Before you start</h2></div>
           <ul class="checklist">
             <li><strong>Nix.</strong> Every script runs in the pinned toolchain of <code>shell.nix</code>. Outside Nix, macOS fails to link the tests (<code>-liconv</code>). <a href="https://nixos.org/download/">Install Nix</a>.</li>
-            <li><strong>For the deploy:</strong> an AWS account with credentials for Terraform, Terraform 1.10 or later, and an S3 bucket for the Terraform state.</li>
+            <li><strong>For the deploy:</strong> an AWS account with credentials for Terraform, Terraform 1.11 or later, the AWS CLI, and an S3 bucket for the Terraform state.</li>
             <li><strong>Optional:</strong> a Microsoft Entra ID tenant where you can register apps, if users should log in with their work account.</li>
           </ul>
         </section>
@@ -148,7 +148,7 @@ Write the steps the agent follows here.</code></pre>
 
         <section class="step" id="deploy" aria-labelledby="deploy-title">
           <div class="step__head"><span class="step__num" aria-hidden="true">3</span><h2 id="deploy-title">Deploy to AWS</h2></div>
-          <p>Terraform keeps its state in S3. The state holds the bearer token and the signing key.</p>
+          <p>Terraform keeps its state in S3. The bearer token and the signing key are in AWS Secrets Manager, not in the state.</p>
           <ol>
             <li>Create a private, versioned S3 bucket for the state, and restrict read access to it. This module does not manage the bucket.</li>
             <li>Copy the two example files, then set the bucket name and the region in them:
@@ -170,9 +170,9 @@ cd ..</code></pre>
           <h3>What Terraform creates</h3>
           <ul>
             <li>The Lambda function: <code>provided.al2023</code>, arm64, 256&nbsp;MB, 10&nbsp;s timeout, with the Lambda Web Adapter layer.</li>
-            <li>An IAM role with only <code>AWSLambdaBasicExecutionRole</code>, and a log group with 14-day retention.</li>
+            <li>An IAM role with <code>AWSLambdaBasicExecutionRole</code> and read access to the two secrets, and a log group with 14-day retention.</li>
             <li>A Function URL (<code>NONE</code>, <code>BUFFERED</code>) and the two resource-policy statements it needs. Without them, every request gets <code>403</code>.</li>
-            <li>A random 48-character bearer token and a random signing key, passed to the function as <code>MCP_BEARER_TOKEN</code> and <code>BUNDLE_SIGNING_KEY</code>.</li>
+            <li>A random 48-character bearer token and a random signing key in AWS Secrets Manager, about $0.80 per month together. The function loads them at cold start.</li>
           </ul>
           <p>Renovate keeps the Lambda Web Adapter layer version current in <code>terraform/variables.tf</code>. Set <code>lwa_layer_version</code> in <code>terraform.tfvars</code> only to pin another version.</p>
         </section>
@@ -183,7 +183,7 @@ cd ..</code></pre>
           <div class="code">
             <pre><code data-lang="sh">cd terraform
 export URL=$(terraform output -raw mcp_endpoint)
-export TOKEN=$(terraform output -raw bearer_token)
+export TOKEN=$(aws secretsmanager get-secret-value --secret-id "$(terraform output -raw bearer_token_secret)" --query SecretString --output text)
 call skills/list
 curl -i "$(terraform output -raw function_url)healthz"
 curl "$(terraform output -raw function_url)version"   # git SHA the binary was built from</code></pre>
@@ -221,7 +221,7 @@ curl "$(terraform output -raw function_url)version"   # git SHA the binary was b
               </div>
               <p>Claude Code expands <code>${SKILLS_MCP_TOKEN}</code> from the environment when it starts, so you can commit the file without the token. Each user sets it once:</p>
               <div class="code">
-                <pre><code data-lang="sh" data-wrap>export SKILLS_MCP_TOKEN=$(terraform -chdir=terraform output -raw bearer_token)</code></pre>
+                <pre><code data-lang="sh" data-wrap>export SKILLS_MCP_TOKEN=$(aws secretsmanager get-secret-value --secret-id "$(terraform -chdir=terraform output -raw bearer_token_secret)" --query SecretString --output text)</code></pre>
               </div>
             </div>
             <div role="tabpanel" id="panel-entra" aria-labelledby="tab-entra" tabindex="0" hidden>
@@ -352,9 +352,10 @@ entra_scope         = "api://&lt;api client id&gt;/skills.read"</code></pre>
           <p><code>.github/workflows/deploy.yml</code> runs <code>./scripts/deploy.sh --no-skills</code> on every push to <code>main</code>, after a reviewer approves. It gets short-lived AWS credentials through OIDC, so GitHub stores no AWS keys. <code>terraform/bootstrap/</code> creates the OIDC provider and the deploy role once. Follow <a href="https://github.com/tmnd1991/serverless-skills/blob/main/docs/documents/operations/deploy-from-github-actions.md">Deploy from GitHub Actions</a> to set it up.</p>
           <h3>Rotate secrets</h3>
           <div class="code">
-            <pre><code data-lang="sh">terraform apply -replace=random_password.bearer       # new bearer token
-terraform apply -replace=random_password.bundle_key   # new signing key: issued links stop working</code></pre>
+            <pre><code data-lang="sh">terraform apply -replace=aws_secretsmanager_secret_version.bearer       # new bearer token
+terraform apply -replace=aws_secretsmanager_secret_version.bundle_key   # new signing key: issued links stop working</code></pre>
           </div>
+          <p>Rotate from a workstation with admin credentials. The GitHub Actions deploy role cannot write secrets.</p>
           <h3>Pin the host allowlist</h3>
           <p>The Function URL host exists only after the first apply, so <code>allowed_hosts</code> defaults to <code>*</code> and the token is the access control. To pin it afterwards:</p>
           <div class="code">
@@ -374,7 +375,7 @@ terraform apply -replace=random_password.bundle_key   # new signing key: issued 
         <section class="step" id="reference" aria-labelledby="reference-title">
           <div class="step__head"><h2 id="reference-title">Reference</h2></div>
           <h3>Environment variables</h3>
-          <p>Terraform sets these on the function. Set them yourself for a local run.</p>
+          <p>Terraform sets these on the function, except <code>MCP_BEARER_TOKEN</code> and <code>BUNDLE_SIGNING_KEY</code>. The launcher script <code>lambda/bootstrap</code> loads those two from Secrets Manager. It finds them through <code>MCP_BEARER_TOKEN_SECRET_ARN</code>, <code>MCP_BEARER_TOKEN_SECRET_VERSION</code>, <code>BUNDLE_SIGNING_KEY_SECRET_ARN</code> and <code>BUNDLE_SIGNING_KEY_SECRET_VERSION</code>, which Terraform sets. For a local run, set the variables in the table yourself.</p>
           <div class="ref-wrap" role="region" aria-label="Environment variables" tabindex="0">
             <table class="ref">
               <thead><tr><th scope="col">Variable</th><th scope="col">Default</th><th scope="col">Meaning</th></tr></thead>
@@ -393,7 +394,7 @@ terraform apply -replace=random_password.bundle_key   # new signing key: issued 
                 <tr><td><code>SKILLS_S3_PREFIX</code></td><td>unset</td><td>Several skill sets, listed by the server: every <code>s3://bucket/prefix/&lt;name&gt;.tar.gz</code>, at most 16. Listed again on each refresh.</td></tr>
                 <tr><td><code>SKILLS_REFRESH_SECS</code></td><td><code>60</code></td><td>S3 mode: minimum seconds between update checks. <code>0</code> means cold start only.</td></tr>
                 <tr><td><code>SKILLS_REFRESH_WAIT_MS</code></td><td><code>300</code></td><td>S3 mode: how long a request waits for a running update.</td></tr>
-                <tr><td><code>SKILLS_START_TIMEOUT_SECS</code></td><td><code>8</code></td><td>S3 mode: how long a cold start waits for the tarballs. Terraform sets it to <code>timeout</code> − 2.</td></tr>
+                <tr><td><code>SKILLS_START_TIMEOUT_SECS</code></td><td><code>8</code></td><td>S3 mode: how long a cold start waits for the tarballs. Terraform sets it to <code>timeout</code> − 4.</td></tr>
                 <tr><td><code>SKILLS_FETCH_TIMEOUT_SECS</code></td><td><code>5</code></td><td>S3 mode: connect and read timeout. A whole refresh is capped at twice this.</td></tr>
                 <tr><td><code>SKILLS_MAX_MB</code></td><td>30% of memory</td><td>S3 mode: most MB of files all tarballs together may unpack to. No limit outside Lambda.</td></tr>
                 <tr><td><code>PORT</code></td><td><code>8080</code></td><td>Listen port.</td></tr>

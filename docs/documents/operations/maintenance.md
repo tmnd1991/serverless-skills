@@ -14,13 +14,17 @@ terraform apply -var "allowed_hosts=$(terraform output -raw function_url | sed -
 ## Rotate the token
 
 ```bash
-terraform apply -replace=random_password.bearer
+terraform apply -replace=aws_secretsmanager_secret_version.bearer
 ```
+
+Run it from a workstation with admin credentials: the GitHub Actions deploy role cannot write
+secrets. Terraform stores a new token in Secrets Manager. The old token stops working when the apply
+ends, so give the new one to every client (see [Connect a client](../usage/connect-a-client.md)).
 
 ## Rotate the bundle signing key
 
-Rotate the key with `terraform apply -replace=random_password.bundle_key`. Every URL issued
-before that stops working.
+Rotate the key with `terraform apply -replace=aws_secretsmanager_secret_version.bundle_key`, also from a
+workstation with admin credentials. Every URL issued before that stops working.
 
 ## Usage logs
 

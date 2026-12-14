@@ -1,8 +1,12 @@
 # Deploy
 
+Prerequisites: Terraform 1.11 or later, the AWS CLI and AWS credentials. To deploy over a version that
+kept its secrets in the state, read
+[Upgrade from secrets in the state](#upgrade-from-secrets-in-the-state) first.
+
 ## State
 
-State is in S3 and contains the token and the bundle signing key: `skills-server/terraform.tfstate`, encrypted and locked.
+State is in S3: `skills-server/terraform.tfstate`, encrypted and locked.
 This module does not manage the bucket. Before the first `terraform init`, create a private,
 versioned bucket, restrict read access to it, and copy `terraform/s3.tfbackend.example` to
 `terraform/s3.tfbackend` with its name and region. Git ignores `s3.tfbackend`. The lock file `terraform/.terraform.lock.hcl` is committed. After changing a provider version,
@@ -34,15 +38,18 @@ or the bundled skills redeploy the function.
 
 What gets created:
 - the Lambda function: `provided.al2023`, arm64, 256 MB, 10 s, with the LWA layer
-- an IAM role with only `AWSLambdaBasicExecutionRole`
+- an IAM role with `AWSLambdaBasicExecutionRole` and read access to the two secrets below
 - a log group with 14-day retention
 - a Function URL (`NONE`, `BUFFERED`) and the two resource-policy statements that a public
   Function URL needs (`lambda:InvokeFunctionUrl` and `lambda:InvokeFunction` via the URL).
   Terraform does not add these automatically the way the console does. Without them every
   request gets a 403.
-- a random 48-character bearer token, passed to the function as `MCP_BEARER_TOKEN`
-- a random 48-character signing key, passed as `BUNDLE_SIGNING_KEY`, and `bundle_url_ttl_secs`
-  (default `300`) as `BUNDLE_URL_TTL_SECS`
+- two Secrets Manager secrets with random 48-character values: `<function_name>/bearer-token` and
+  `<function_name>/bundle-signing-key`. They cost about $0.80 per month together. The function gets
+  their ARNs and version IDs, and loads the values at cold start
+  (see [Configuration](configuration.md#secrets-on-lambda)). Destroying them is immediate: they have
+  no recovery window.
+- `bundle_url_ttl_secs` (default `300`), passed as `BUNDLE_URL_TTL_SECS`
 - the `ENTRA_*` env vars, only for the `entra_*` variables you set (see [Entra ID](entra-id.md))
 
 ## Test the deployment
@@ -52,12 +59,37 @@ Use the `call` helper from [Local development](local-development.md):
 ```bash
 cd terraform
 export URL=$(terraform output -raw mcp_endpoint)
-export TOKEN=$(terraform output -raw bearer_token)
+export TOKEN=$(aws secretsmanager get-secret-value --secret-id "$(terraform output -raw bearer_token_secret)" --query SecretString --output text)
 call skills/list
 call resources/read '"uri":"skill://hello/SKILL.md",' skill://hello/SKILL.md
 curl -i "$(terraform output -raw function_url)healthz"
 curl "$(terraform output -raw function_url)version"   # git SHA the binary was built from
 ```
 
+Reading the token needs `secretsmanager:GetSecretValue`. Add `--region` if your AWS CLI default is not
+the region of the deployment.
+
 MCP Inspector: run `npx @modelcontextprotocol/inspector`, choose the *Streamable HTTP*
 transport, enter `$URL`, and add the header `Authorization: Bearer $TOKEN`.
+
+## Upgrade from secrets in the state
+
+Earlier versions kept the token and the signing key in the state and in the function environment. The
+upgrade replaces both values: every static-token client needs the new token, and download links
+issued before stop working. The `bearer_token` output is replaced by `bearer_token_secret`.
+
+If you deploy from GitHub Actions, its role cannot create the secrets. Do these steps in order:
+
+1. Leave the GitHub Actions deploy of the upgrade waiting for approval.
+2. Apply `terraform/bootstrap/` with admin credentials. It lets the deploy role read the metadata
+   of the secrets.
+3. Run `./scripts/deploy.sh --no-skills` from a workstation with admin credentials and the same
+   variables as the workflow.
+   Cold starts fail for a short time, between the update of the function variables and of its code.
+4. Give the new token to the static-token clients.
+5. Approve the waiting deploy.
+
+Without GitHub Actions, only steps 3 and 4 apply. Leave out `--no-skills` in bundled mode.
+
+Old versions of the state object still hold the old values, which no longer work after step 3. A
+rollback to an earlier version of this repository generates new secrets again.

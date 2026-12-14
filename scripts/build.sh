@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the Lambda artifact: dist/bootstrap + dist/skills/.
+# Build the Lambda artifact: dist/bootstrap (launcher) + dist/skills-server + dist/skills/.
 # Pass --no-skills to leave skills out (S3 mode: see docs/documents/operations/skills-from-s3.md).
 # Tools (cargo-lambda, Zig, rustup) come from shell.nix: the script re-runs
 # itself inside nix-shell unless it is already in one.
@@ -24,8 +24,9 @@ cargo lambda build --release --arm64 --bin "$BIN"
 
 rm -rf dist
 mkdir -p dist
-cp "target/lambda/$BIN/bootstrap" dist/bootstrap
-chmod 755 dist/bootstrap
+cp lambda/bootstrap dist/bootstrap
+cp "target/lambda/$BIN/bootstrap" "dist/$BIN"
+chmod 755 dist/bootstrap "dist/$BIN"
 if [[ $BUNDLE_SKILLS == 1 ]]; then cp -R skills dist/skills; fi
 
 echo "dist/ ready ($GIT_SHA):"
