@@ -1,0 +1,325 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Skill sets: skills-server</title>
+  <meta name="description" content="Group skills by team with skillset.yaml, serve several skill sets from one server, and let each project choose its skills with ?skills=.">
+  <meta name="theme-color" content="#20284d">
+  <link rel="canonical" href="https://tmnd1991.github.io/serverless-skills/skillsets.html">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Skill sets: skills-server">
+  <meta property="og:description" content="One server, a skill set per team. Each project picks the skill sets and skills it needs.">
+  <meta property="og:url" content="https://tmnd1991.github.io/serverless-skills/skillsets.html">
+  <meta property="og:image" content="https://tmnd1991.github.io/serverless-skills/assets/og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="preload" href="assets/fonts/poppins-latin-400.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="assets/fonts/poppins-latin-800.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="assets/site.css">
+  <script src="assets/site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="wrap site-header__inner">
+      <a class="wordmark" href="./" translate="no">skills-<span>server</span></a>
+      <nav class="site-nav" aria-label="Main">
+        <a class="nav-text" href="./#why">Why</a>
+        <a class="nav-text" href="skillsets.html" aria-current="page">Skill sets</a>
+        <a class="nav-text" href="./#how">How it works</a>
+        <a class="nav-text" href="./#configure">Connect</a>
+        <a class="btn btn--primary btn--small" href="get-started.html">Get started</a>
+        <a class="nav-gh" href="https://github.com/tmnd1991/serverless-skills" aria-label="Source code on GitHub">
+          <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+        </a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="page-head" aria-labelledby="page-title">
+      <div class="wrap">
+        <h1 id="page-title">Skill sets</h1>
+        <p class="lead">Group skills by team, give each group a name and a version, and serve them all from one server. Every project then picks the skill sets and skills it needs.</p>
+        <nav class="paths" aria-label="Jump to">
+          <a href="#manifest">Write a manifest <span>skillset.yaml</span></a>
+          <a href="#serve">Serve several <span>S3 prefix</span></a>
+          <a href="#choose">Try the filter <span>?skills=</span></a>
+        </nav>
+      </div>
+    </section>
+
+    <div class="wrap guide">
+      <nav class="toc" aria-label="Sections" data-toc>
+        <p>On this page</p>
+        <ol>
+          <li><a href="#what"><span class="n">1</span>What a skill set is</a></li>
+          <li><a href="#manifest"><span class="n">2</span>The manifest</a></li>
+          <li><a href="#serve"><span class="n">3</span>Serve several skill sets</a></li>
+          <li><a href="#choose"><span class="n">4</span>Choose skills per project</a></li>
+          <li><a href="#rules"><span class="n">5</span>Rules the server checks</a></li>
+          <li><a href="#publish"><span class="n">6</span>What happens on publish</a></li>
+          <li><a href="#ci"><span class="n">7</span>Publish from CI</a></li>
+          <li><a href="#observe"><span class="n">8</span>See what is loaded and used</a></li>
+        </ol>
+      </nav>
+
+      <div class="guide__body">
+        <section class="step" id="what" aria-labelledby="what-title">
+          <div class="step__head"><span class="step__num" aria-hidden="true">1</span><h2 id="what-title">What a skill set is</h2></div>
+          <p>A skill set is a group of skills that one team owns and publishes together. On disk it is a folder with one sub-folder per skill and an optional <code>skillset.yaml</code> next to them. Published, it is one <code>.tar.gz</code> archive.</p>
+          <div class="code">
+            <span class="code__label">A skills repository with two skill sets</span>
+            <pre><code data-lang="text">skillsets/
+├── backend/
+│   ├── skillset.yaml
+│   ├── git-commit/SKILL.md
+│   └── aws-deploy/
+│       ├── SKILL.md
+│       └── deploy.sh
+└── ops/
+    ├── skillset.yaml
+    └── incident/SKILL.md</code></pre>
+          </div>
+          <ul>
+            <li><strong>One archive:</strong> the manifest is optional. Without it, the server serves every skill in the archive.</li>
+            <li><strong>Several archives:</strong> each needs a <code>skillset.yaml</code>. Its <code>name</code> is what tells the skill sets apart.</li>
+            <li><strong>Per team:</strong> each skill set can live in its own repository, with its own review and its own pipeline.</li>
+          </ul>
+        </section>
+
+        <section class="step" id="manifest" aria-labelledby="manifest-title">
+          <div class="step__head"><span class="step__num" aria-hidden="true">2</span><h2 id="manifest-title">The manifest</h2></div>
+          <p>Put <code>skillset.yaml</code> next to the skill folders. Start it with the <code>yaml-language-server</code> comment, so editors validate and complete it against the schema.</p>
+          <div class="code">
+            <span class="code__label">skillsets/backend/skillset.yaml</span>
+            <pre><code data-lang="yaml" data-wrap># yaml-language-server: $schema=https://raw.githubusercontent.com/tmnd1991/serverless-skills/main/schemas/skillset.v1.schema.json
+manifestVersion: 1      # format of this file; the server reads only 1
+name: backend           # required, non-empty
+version: 2026.12.12     # required, non-empty free text
+skills:                 # optional; omit it to serve every skill in the root
+  - git-*
+  - aws-*
+  - "!aws-legacy"</code></pre>
+          </div>
+          <div class="ref-wrap" role="region" aria-label="Manifest fields" tabindex="0">
+            <table class="ref">
+              <thead><tr><th scope="col">Field</th><th scope="col">Required</th><th scope="col">Meaning</th></tr></thead>
+              <tbody>
+                <tr><td><code>manifestVersion</code></td><td>yes</td><td>Format of the file. The server reads only <code>1</code>.</td></tr>
+                <tr><td><code>name</code></td><td>yes</td><td>Identifies the skill set. Projects select it with <code>@name</code>.</td></tr>
+                <tr><td><code>version</code></td><td>yes</td><td>Free text. <code>/version</code> and the logs report it.</td></tr>
+                <tr><td><code>skills</code></td><td>no</td><td>Globs, one per item, with <code>!</code> to exclude. Only matching skills are served. Omit it to serve every skill in the root.</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <ul>
+            <li><strong>Schema:</strong> <a href="https://github.com/tmnd1991/serverless-skills/blob/main/schemas/skillset.v1.schema.json"><code>schemas/skillset.v1.schema.json</code></a> defines the format. The server generates its types from it, so both apply the same rules. Validate manifests against it in CI too.</li>
+            <li><strong>Narrowing:</strong> skills the manifest leaves out are served as if they did not exist. A project’s <code>?skills=</code> can only choose among the skills the set serves.</li>
+            <li><strong>Versions compare as text:</strong> <code>1.10.0</code> sorts before <code>1.9.0</code>. Use dates or zero-padded numbers.</li>
+            <li><strong>Invalid manifests are refused:</strong> unknown fields, a <code>manifestVersion</code> other than <code>1</code>, a blank <code>name</code> or <code>version</code>, <code>skills: []</code>, a blank pattern or an invalid glob. The error names the field, for example <code>manifestVersion: invalid value</code>.</li>
+            <li><strong>At least one skill:</strong> a skill set without any skill after filtering, such as an empty root or a <code>skills</code> list that matches nothing, is refused too.</li>
+          </ul>
+          <div class="callout">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>
+            <p>A refused manifest stops a cold start. On a refresh, the old skills keep serving and the error is logged as <code>skills refresh failed</code>.</p>
+          </div>
+        </section>
+
+        <section class="step" id="serve" aria-labelledby="serve-title">
+          <div class="step__head"><span class="step__num" aria-hidden="true">3</span><h2 id="serve-title">Serve several skill sets</h2></div>
+          <p>Give each skill set its own archive. Choose one of three ways to tell the server where they are:</p>
+          <div class="ref-wrap" role="region" aria-label="Ways to serve several skill sets" tabindex="0">
+            <table class="ref">
+              <thead><tr><th scope="col">Way</th><th scope="col">Server setting</th><th scope="col">Terraform</th><th scope="col">Good for</th></tr></thead>
+              <tbody>
+                <tr><td>S3, by prefix</td><td><code>SKILLS_S3_PREFIX</code></td><td><code>skills_prefix</code></td><td>Teams that come and go. The server lists every <code>&lt;prefix&gt;&lt;name&gt;.tar.gz</code> itself.</td></tr>
+                <tr><td>S3, fixed list</td><td><code>SKILLS_S3_URIS</code></td><td><code>skills_keys</code></td><td>A known list. A new skill set needs a Terraform change.</td></tr>
+                <tr><td>Bundled</td><td><code>SKILLS_DIRS</code></td><td>none</td><td>Skills that ship inside the function. A change needs a redeploy.</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p>Set only one of the S3 settings. Any S3 setting takes precedence over <code>SKILLS_DIRS</code>. The single <code>SKILLS_S3_URI</code> and <code>SKILLS_DIR</code> work as before, with or without a manifest.</p>
+          <h3>Find skill sets by prefix</h3>
+          <p>Set the same prefix in both Terraform roots. The second one scopes the GitLab publish role to it.</p>
+          <div class="code">
+            <pre><code data-lang="sh">terraform -chdir=terraform apply -var skills_source=s3 -var skills_prefix=skillsets/
+terraform -chdir=terraform/bootstrap apply -var skills_prefix=skillsets/   # GitLab publish role
+terraform -chdir=terraform output -raw skills_s3_prefix                   # s3://&lt;bucket&gt;/skillsets/</code></pre>
+          </div>
+          <ul>
+            <li><strong>Listing:</strong> the server lists the prefix at cold start and before each refresh. Only tarballs directly under the prefix count. Name each after its skill set; the manifest <code>name</code> still identifies it.</li>
+            <li><strong>New tarball:</strong> added at the next refresh. If it clashes with what is served, it waits and never evicts a served skill.</li>
+            <li><strong>Deleted tarball:</strong> its skill set stops being served from the next refresh. Restore the object version to bring it back.</li>
+            <li><strong>Limit:</strong> at most 16 tarballs. At cold start, a listing that fails, is empty or holds more than 16 stops the start. On a refresh it keeps the current skill sets and logs a warning.</li>
+          </ul>
+          <h3>Or list the archives</h3>
+          <div class="code">
+            <pre><code data-lang="sh" data-wrap>terraform -chdir=terraform apply -var skills_source=s3 -var 'skills_keys=["backend.tar.gz","ops.tar.gz"]'
+terraform -chdir=terraform output -json skills_s3_uris   # one upload target per skill set</code></pre>
+          </div>
+        </section>
+
+        <section class="step" id="choose" aria-labelledby="choose-title">
+          <div class="step__head"><span class="step__num" aria-hidden="true">4</span><h2 id="choose-title">Choose skills per project</h2></div>
+          <p>Add <code>?skills=</code> to the endpoint URL in the project’s <code>.mcp.json</code>. Without it, the project sees every skill. With it, the value is a comma-separated list of tokens, and each one adds to what the project sees:</p>
+          <div class="ref-wrap" role="region" aria-label="Filter tokens" tabindex="0">
+            <table class="ref">
+              <thead><tr><th scope="col">Token</th><th scope="col">Effect</th></tr></thead>
+              <tbody>
+                <tr><td><code>@lab</code></td><td>Adds every skill of the skill set <code>lab</code>. Exact name, any case, no patterns.</td></tr>
+                <tr><td><code>simplify</code></td><td>Adds the skill <code>simplify</code>, from whichever skill set has it.</td></tr>
+                <tr><td><code>git-*</code></td><td>Adds every skill whose name matches the glob, from all skill sets.</td></tr>
+                <tr><td><code>!aws-legacy</code>, <code>!@old</code></td><td>Removes a skill, a glob or a whole skill set from the result.</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p>The project sees what the adding tokens add, minus everything a <code>!</code> token matches. <code>!</code> applies last, so the order of the tokens does not matter. A filter with only <code>!</code> tokens starts from every skill.</p>
+
+          <div class="playground" data-playground>
+            <form class="form" autocomplete="off" novalidate>
+              <div class="field">
+                <label for="p-filter">Filter</label>
+                <input id="p-filter" name="filter" type="text" spellcheck="false" value="@backend,simplify" aria-describedby="p-error">
+                <p class="field-error" id="p-error" data-error aria-live="polite"></p>
+              </div>
+              <div class="field">
+                <span class="hint" id="p-tries-label">Try an example:</span>
+                <ul class="tries" aria-labelledby="p-tries-label">
+                  <li><button type="button" data-try="@backend,simplify">@backend,simplify</button></li>
+                  <li><button type="button" data-try="@backend,!aws-legacy">@backend,!aws-legacy</button></li>
+                  <li><button type="button" data-try="git-*,aws-*,!aws-legacy">git-*,aws-*,!aws-legacy</button></li>
+                  <li><button type="button" data-try="!@lab">!@lab</button></li>
+                  <li><button type="button" data-try="@backend,simplfy">@backend,simplfy</button></li>
+                  <li><button type="button" data-try="@nope">@nope</button></li>
+                </ul>
+              </div>
+              <div class="field">
+                <label for="p-sets">Skill sets on the server</label>
+                <textarea id="p-sets" name="sets" spellcheck="false" rows="3" aria-describedby="p-sets-hint">backend: git-commit, aws-deploy, aws-legacy, db-migrate
+ops: incident, runbook, aws-costs
+lab: simplify, glab</textarea>
+                <p class="hint" id="p-sets-hint">One skill set per line: its name, a colon, then its skills.</p>
+              </div>
+              <ul class="preview" data-preview aria-label="Filter result"></ul>
+              <p class="preview-summary" data-summary aria-live="polite"></p>
+            </form>
+          </div>
+
+          <h3>Errors</h3>
+          <p>The server answers <code>-32602</code> (invalid params) for:</p>
+          <ul>
+            <li>an invalid glob, or a <code>!</code> with nothing after it;</li>
+            <li>an unknown or not yet loaded skill set. The message lists the loaded skill sets and how many archives are pending;</li>
+            <li>a pattern after <code>@</code>, such as <code>@back*</code>.</li>
+          </ul>
+          <p>A glob or a plain skill name that matches no skill is not an error. It matches nothing. A plain name is logged as a warning, so a renamed skill or a pending archive does not break the other skills.</p>
+          <div class="callout callout--warn">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></svg>
+            <p><strong>Changed:</strong> <code>@backend,git-*</code> used to mean <code>git-*</code> inside <code>backend</code>. A glob now adds, so it means all of <code>backend</code> plus <code>git-*</code> from every skill set. Write <code>@backend,!git-old</code> to subtract.</p>
+          </div>
+          <div class="callout">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>
+            <p>The filter is a convenience, not access control. Anyone with access can drop the parameter and see every skill the server serves.</p>
+          </div>
+        </section>
+
+        <section class="step" id="rules" aria-labelledby="rules-title">
+          <div class="step__head"><span class="step__num" aria-hidden="true">5</span><h2 id="rules-title">Rules the server checks</h2></div>
+          <p>The server checks these at cold start and on every refresh. They keep several teams from stepping on each other.</p>
+          <ul class="checklist">
+            <li><strong>No skill in two skill sets.</strong> After each manifest has filtered its archive, one skill name is served by one skill set only. A skill may stay in a tarball if its manifest filters it out with <code>"!git-commit"</code>. Names compare after Unicode NFKC and lowercasing, so <code>Git-Commit</code> and <code>git-commit</code> collide.</li>
+            <li><strong>Unique skill set names</strong>, also by case, with no whitespace and none of <code>, ! @ * ? [ ] { } \</code>, so projects can select them exactly.</li>
+            <li><strong>At least one skill</strong> in each skill set after filtering.</li>
+            <li><strong>One size budget.</strong> <code>SKILLS_MAX_MB</code> is a total over all archives. Raise <code>memory_size</code> when you add skill sets.</li>
+          </ul>
+          <p>The error lists every problem, sorted, up to 20, and names the archives. For a skill served twice, it also gives the line that fixes it:</p>
+          <div class="code">
+            <span class="code__label">Error</span>
+            <pre><code data-lang="text" data-wrap>skill "git-commit" is in more than one skillset: skillset "backend" (s3://acme/backend.tar.gz), skillset "ops" (s3://acme/ops.tar.gz). Filter it out of all but one with "!git-commit" in skillset.yaml</code></pre>
+          </div>
+        </section>
+
+        <section class="step" id="publish" aria-labelledby="publish-title">
+          <div class="step__head"><span class="step__num" aria-hidden="true">6</span><h2 id="publish-title">What happens on publish</h2></div>
+          <ul>
+            <li><strong>Cold start:</strong> the function fetches all archives in parallel. An archive it cannot fetch or unpack waits as <em>pending</em>, and the function starts with the others. If no archive can be fetched, the function does not start. An archive that unpacks but breaks a rule stops the start.</li>
+            <li><strong>Refresh:</strong> each archive is checked with its own <code>ETag</code>, at most every <code>SKILLS_REFRESH_SECS</code> (60&nbsp;s). New versions apply together, and only if the result follows the rules. Otherwise nothing changes and the current skills keep serving.</li>
+            <li><strong>Pending archives</strong> are retried at each refresh. One that appears is added if it fits with what is served. Served skills are never evicted.</li>
+            <li><strong>Moving a skill</strong> between skill sets works in either publish order. If the receiving set is published first, it waits until the other set has dropped the skill.</li>
+            <li><strong>Atomic swap:</strong> a refresh builds the whole next state, then swaps it in once. A request sees one state from start to end.</li>
+            <li><strong>Rollback:</strong> restore the previous version of that skill set’s object in S3. The bucket keeps versions.</li>
+          </ul>
+          <div class="callout callout--warn">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></svg>
+            <p>With <code>SKILLS_REFRESH_SECS=0</code> no archive is retried, so the function refuses to start if any archive is pending.</p>
+          </div>
+        </section>
+
+        <section class="step" id="ci" aria-labelledby="ci-title">
+          <div class="step__head"><span class="step__num" aria-hidden="true">7</span><h2 id="ci-title">Publish from CI</h2></div>
+          <p>With skill sets found by prefix, build one tarball per folder under <code>skillsets/</code> and sync them. <code>--delete</code> removes the tarball of a folder that is gone, which removes that skill set from the server.</p>
+          <div class="code">
+            <pre><code data-lang="sh" data-wrap>mkdir out
+for dir in skillsets/*/; do name=$(basename "$dir"); tar -czf "out/$name.tar.gz" -C "$dir" .; done
+aws s3 sync out/ "s3://$S3_BUCKET/skillsets/" --delete --exclude '*' --include '*.tar.gz'</code></pre>
+          </div>
+          <div class="callout callout--warn">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></svg>
+            <p>Write the tarball to a file before you upload it. Do not stream <code>tar</code> into <code>aws s3 cp</code>: if <code>tar</code> fails midway, a truncated tarball can replace the good one.</p>
+          </div>
+          <p>For GitLab, <code>terraform/bootstrap/</code> creates an OIDC role that only the <code>main</code> branch of your skills project can use, scoped to the prefix. Follow <a href="https://github.com/tmnd1991/serverless-skills/blob/main/README.md#publish-from-gitlab">Publish from GitLab</a> in the README.</p>
+        </section>
+
+        <section class="step" id="observe" aria-labelledby="observe-title">
+          <div class="step__head"><span class="step__num" aria-hidden="true">8</span><h2 id="observe-title">See what is loaded and used</h2></div>
+          <p>Ask <code>/version</code> for JSON to see each archive. It needs no token, and it never shows an archive’s location or an error text. Those are in the logs.</p>
+          <div class="code">
+            <pre><code data-lang="sh" data-wrap>curl -H 'Accept: application/json' "$(terraform -chdir=terraform output -raw function_url)version"</code></pre>
+          </div>
+          <div class="code">
+            <span class="code__label">Example answer</span>
+            <pre><code data-lang="json">{
+  "gitSha": "&lt;git sha of the build&gt;",
+  "archives": [
+    { "slot": 0, "state": "loaded", "skillset": "backend", "version": "2026.12.12", "etag": "&lt;etag&gt;", "skills": 4 },
+    { "slot": 1, "state": "pending" }
+  ]
+}</code></pre>
+          </div>
+          <p>Every <code>skill used</code> log line names the skill set, so you can count use per team in CloudWatch Logs Insights:</p>
+          <div class="code">
+            <pre><code data-lang="text">filter fields.message = "skill used"
+| stats count(*) as uses by fields.skillset, fields.skill
+| sort uses desc</code></pre>
+          </div>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap site-footer__inner">
+      <div>
+        <a class="wordmark" href="./" translate="no">skills-<span>server</span></a>
+        <p>Publish, govern and measure your team’s agent skills from one place.</p>
+      </div>
+      <nav aria-label="Footer">
+        <ul>
+          <li><a href="get-started.html">Get started</a></li>
+          <li><a href="skillsets.html">Skill sets</a></li>
+          <li><a href="https://github.com/tmnd1991/serverless-skills/blob/main/docs/ARCHITECTURE.md">Architecture</a></li>
+          <li><a href="get-started.html#reference">Configuration</a></li>
+          <li><a href="https://github.com/tmnd1991/serverless-skills/tree/main/docs/documents/architecture/adr">Decision records</a></li>
+          <li><a href="https://github.com/tmnd1991/serverless-skills/blob/main/README.md">README</a></li>
+          <li><a href="https://github.com/tmnd1991/serverless-skills">GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </footer>
+</body>
+</html>

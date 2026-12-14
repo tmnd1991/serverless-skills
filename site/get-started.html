@@ -29,6 +29,7 @@
       <a class="wordmark" href="./" translate="no">skills-<span>server</span></a>
       <nav class="site-nav" aria-label="Main">
         <a class="nav-text" href="./#why">Why</a>
+        <a class="nav-text" href="skillsets.html">Skill sets</a>
         <a class="nav-text" href="./#how">How it works</a>
         <a class="nav-text" href="./#configure">Connect</a>
         <a class="nav-text" href="get-started.html" aria-current="page">Get started</a>
@@ -138,6 +139,7 @@ Write the steps the agent follows here.</code></pre>
             <li>Add supporting files in the same folder. Each file is served as <code>skill://&lt;name&gt;/&lt;file&gt;</code>.</li>
             <li>Restart <code>cargo run</code> and run <code>call skills/list</code> again. The server loads bundled skills once, at start.</li>
           </ol>
+          <p>To name and version the skills, or to serve several teams’ skills from one server, add a <code>skillset.yaml</code>. See <a href="skillsets.html">Skill sets</a>.</p>
           <div class="callout">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>
             <p>MCP clients do not write resources to disk. For a skill with files, the server appends a fixed block to <code>SKILL.md</code>. It tells the agent to read <code>bundle://&lt;name&gt;</code>, which holds a signed download command. Only skills directly under <code>skills/</code> get one.</p>
@@ -251,8 +253,8 @@ curl "$(terraform output -raw function_url)version"   # git SHA the binary was b
             </div>
           </div>
 
-          <h3>Filter skills per project</h3>
-          <p><code>?skills=</code> takes comma-separated globs matched against skill names. A <code>!</code> prefix excludes. Skills that do not match are left out of <code>skills/list</code> and <code>resources/list</code>. An invalid pattern returns <code>-32602</code>. The filter is a convenience, not access control: anyone with the token can drop the parameter.</p>
+          <h3>Choose skills per project</h3>
+          <p><code>?skills=</code> takes comma-separated tokens, and each one adds: <code>@backend</code> adds a skill set, <code>simplify</code> or <code>git-*</code> adds skills from every skill set. A <code>!</code> token removes, and applies last. Without the parameter, the project sees every skill. Skills not chosen are left out of <code>skills/list</code> and <code>resources/list</code>. An invalid pattern or an unknown skill set returns <code>-32602</code>. The filter is a convenience, not access control: anyone with the token can drop the parameter. <a href="skillsets.html#choose">Try it on the skill sets page</a>.</p>
 
           <h3>Allow skill downloads without a prompt</h3>
           <p>A skill with files makes the agent run a <code>curl</code> and <code>tar</code> command. To skip the permission prompt for every skill, allow both commands once in <code>.claude/settings.json</code>:</p>
@@ -279,16 +281,17 @@ curl "$(terraform output -raw function_url)version"   # git SHA the binary was b
           <div class="code">
             <pre><code data-lang="sh">./scripts/build.sh --no-skills
 terraform -chdir=terraform apply -var skills_source=s3
-tar -czf - -C skills . | aws s3 cp - "$(terraform -chdir=terraform output -raw skills_s3_uri)"</code></pre>
+tar -czf skills.tar.gz -C skills . &amp;&amp; aws s3 cp skills.tar.gz "$(terraform -chdir=terraform output -raw skills_s3_uri)"
+rm -f skills.tar.gz</code></pre>
           </div>
           <div class="callout callout--warn">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></svg>
             <p>Upload the tarball right after the first apply. Until it exists, cold starts fail because there is nothing to fetch.</p>
           </div>
-          <p>From then on, deploy code with <code>./scripts/deploy.sh --no-skills</code>. The script never uploads skills.</p>
+          <p>From then on, deploy code with <code>./scripts/deploy.sh --no-skills</code>. The script never uploads skills. To serve several teams’ skill sets from one bucket, see <a href="skillsets.html#serve">Serve several skill sets</a>.</p>
           <h3>How updates reach the function</h3>
           <ul>
-            <li><strong>Cold start:</strong> the function streams the tarball from S3, unpacks it to <code>/tmp/skills</code> and holds the catalog in memory.</li>
+            <li><strong>Cold start:</strong> the function streams the tarball from S3, unpacks it to <code>/tmp/skills</code> and holds the catalog in memory. A tarball not loaded within <code>SKILLS_START_TIMEOUT_SECS</code> counts as not fetched.</li>
             <li><strong>Warm:</strong> on an authenticated <code>/mcp</code> request, if <code>SKILLS_REFRESH_SECS</code> (60&nbsp;s) have passed since the last check, a background task makes a conditional <code>GetObject</code>. An unchanged tarball costs one <code>304</code>.</li>
             <li><strong>Bounded wait:</strong> the request waits up to <code>SKILLS_REFRESH_WAIT_MS</code> (300&nbsp;ms). If the update finishes in time, this request already sees the new skills.</li>
             <li><strong>Failures:</strong> S3 errors, timeouts and bad archives are logged, and the old skills keep serving.</li>
@@ -297,8 +300,13 @@ tar -czf - -C skills . | aws s3 cp - "$(terraform -chdir=terraform output -raw s
           <h3>Publish from CI</h3>
           <p>To publish from a separate skills repository, run the same upload in its pipeline, with credentials allowed to <code>s3:PutObject</code>. In GitHub Actions:</p>
           <div class="code">
-            <pre><code data-lang="yaml" data-wrap>- run: tar -czf - -C skills . | aws s3 cp - "$SKILLS_S3_URI"</code></pre>
+            <pre><code data-lang="yaml" data-wrap>- run: tar -czf skills.tar.gz -C skills . &amp;&amp; aws s3 cp skills.tar.gz "$SKILLS_S3_URI"</code></pre>
           </div>
+          <div class="callout callout--warn">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></svg>
+            <p>Do not stream <code>tar</code> into <code>aws s3 cp</code>: if <code>tar</code> fails midway, a truncated tarball can replace the good one.</p>
+          </div>
+          <p>For GitLab, <code>terraform/bootstrap/</code> creates an OIDC role that only the <code>main</code> branch of your skills project can use. See <a href="https://github.com/tmnd1991/serverless-skills/blob/main/README.md#publish-from-gitlab">Publish from GitLab</a>.</p>
         </section>
 
         <section class="step" id="entra" aria-labelledby="entra-title">
@@ -340,6 +348,8 @@ entra_scope         = "api://&lt;api client id&gt;/skills.read"</code></pre>
 
         <section class="step" id="operate" aria-labelledby="operate-title">
           <div class="step__head"><span class="step__num" aria-hidden="true">8</span><h2 id="operate-title">Run it day to day</h2></div>
+          <h3>Deploy from GitHub Actions</h3>
+          <p><code>.github/workflows/deploy.yml</code> runs <code>./scripts/deploy.sh --no-skills</code> on every push to <code>main</code>, after a reviewer approves. It gets short-lived AWS credentials through OIDC, so GitHub stores no AWS keys. <code>terraform/bootstrap/</code> creates the OIDC provider and the deploy role once. Follow <a href="https://github.com/tmnd1991/serverless-skills/blob/main/README.md#deploy-from-github-actions">Deploy from GitHub Actions</a> to set it up.</p>
           <h3>Rotate secrets</h3>
           <div class="code">
             <pre><code data-lang="sh">terraform apply -replace=random_password.bearer       # new bearer token
@@ -358,7 +368,7 @@ terraform apply -replace=random_password.bundle_key   # new signing key: issued 
 | sort uses desc</code></pre>
           </div>
           <h3>Roll back skills</h3>
-          <p>In S3 mode, restore an earlier version of the tarball object. The bucket keeps versions. In bundled mode, deploy an earlier commit.</p>
+          <p>In S3 mode, restore an earlier version of the tarball object. The bucket keeps versions. With several skill sets, this rolls back that skill set only. In bundled mode, deploy an earlier commit.</p>
         </section>
 
         <section class="step" id="reference" aria-labelledby="reference-title">
@@ -377,11 +387,15 @@ terraform apply -replace=random_password.bundle_key   # new signing key: issued 
                 <tr><td><code>BUNDLE_SIGNING_KEY</code></td><td>required</td><td>HMAC key for the skill download URLs. At least 32 bytes.</td></tr>
                 <tr><td><code>BUNDLE_URL_TTL_SECS</code></td><td><code>300</code></td><td>Seconds a signed download URL stays valid. Must be above 0.</td></tr>
                 <tr><td><code>SKILLS_DIR</code></td><td><code>./skills</code></td><td>Bundled mode: skills root. <code>/var/task/skills</code> on Lambda.</td></tr>
+                <tr><td><code>SKILLS_DIRS</code></td><td>unset</td><td>Bundled mode with several skill sets: comma-separated skills roots, each with a <code>skillset.yaml</code>. Not together with <code>SKILLS_DIR</code>.</td></tr>
                 <tr><td><code>SKILLS_S3_URI</code></td><td>unset</td><td><code>s3://bucket/key</code> of a skills <code>.tar.gz</code>. When set, it replaces <code>SKILLS_DIR</code>.</td></tr>
+                <tr><td><code>SKILLS_S3_URIS</code></td><td>unset</td><td>Several skill sets: comma-separated <code>s3://bucket/key</code> list, at most 16, one <code>.tar.gz</code> per skill set.</td></tr>
+                <tr><td><code>SKILLS_S3_PREFIX</code></td><td>unset</td><td>Several skill sets, listed by the server: every <code>s3://bucket/prefix/&lt;name&gt;.tar.gz</code>, at most 16. Listed again on each refresh.</td></tr>
                 <tr><td><code>SKILLS_REFRESH_SECS</code></td><td><code>60</code></td><td>S3 mode: minimum seconds between update checks. <code>0</code> means cold start only.</td></tr>
                 <tr><td><code>SKILLS_REFRESH_WAIT_MS</code></td><td><code>300</code></td><td>S3 mode: how long a request waits for a running update.</td></tr>
+                <tr><td><code>SKILLS_START_TIMEOUT_SECS</code></td><td><code>8</code></td><td>S3 mode: how long a cold start waits for the tarballs. Terraform sets it to <code>timeout</code> − 2.</td></tr>
                 <tr><td><code>SKILLS_FETCH_TIMEOUT_SECS</code></td><td><code>5</code></td><td>S3 mode: connect and read timeout. A whole refresh is capped at twice this.</td></tr>
-                <tr><td><code>SKILLS_MAX_MB</code></td><td>30% of memory</td><td>S3 mode: most MB of files a tarball may unpack to. No limit outside Lambda.</td></tr>
+                <tr><td><code>SKILLS_MAX_MB</code></td><td>30% of memory</td><td>S3 mode: most MB of files all tarballs together may unpack to. No limit outside Lambda.</td></tr>
                 <tr><td><code>PORT</code></td><td><code>8080</code></td><td>Listen port.</td></tr>
                 <tr><td><code>MCP_ALLOWED_HOSTS</code></td><td>loopback</td><td><code>Host</code> header allowlist against DNS rebinding. <code>*</code> means any host, or give a comma-separated list.</td></tr>
                 <tr><td><code>RUST_LOG</code></td><td><code>info,rmcp=warn</code></td><td>Log filter. Logs are JSON on stdout.</td></tr>
@@ -396,7 +410,7 @@ terraform apply -replace=random_password.bundle_key   # new signing key: issued 
                 <tr><td><code>POST /mcp</code></td><td>Bearer token</td><td>MCP: <code>skills/list</code>, <code>skills/get</code>, <code>resources/list</code>, <code>resources/read</code>, <code>resources/directory/read</code>.</td></tr>
                 <tr><td><code>GET /bundle/{name}</code></td><td>Signed URL</td><td>A skill’s files as <code>tar.gz</code>.</td></tr>
                 <tr><td><code>GET /healthz</code></td><td>Open</td><td>Health check. The Lambda Web Adapter waits for it.</td></tr>
-                <tr><td><code>GET /version</code></td><td>Open</td><td>Git SHA of the build.</td></tr>
+                <tr><td><code>GET /version</code></td><td>Open</td><td>Git SHA of the build. With <code>Accept: application/json</code>, also the loaded and pending skill sets.</td></tr>
                 <tr><td><code>/.well-known/oauth-*</code>, <code>/oauth/*</code></td><td>Open</td><td>Only with Entra ID: OAuth discovery and the login pass-through.</td></tr>
               </tbody>
             </table>
@@ -411,11 +425,12 @@ terraform apply -replace=random_password.bundle_key   # new signing key: issued 
     <div class="wrap site-footer__inner">
       <div>
         <a class="wordmark" href="./" translate="no">skills-<span>server</span></a>
-        <p>An MCP server for Agent Skills, written in Rust with axum and rmcp.</p>
+        <p>Publish, govern and measure your team’s agent skills from one place.</p>
       </div>
       <nav aria-label="Footer">
         <ul>
           <li><a href="get-started.html">Get started</a></li>
+          <li><a href="skillsets.html">Skill sets</a></li>
           <li><a href="https://github.com/tmnd1991/serverless-skills/blob/main/docs/ARCHITECTURE.md">Architecture</a></li>
           <li><a href="#reference">Configuration</a></li>
           <li><a href="https://github.com/tmnd1991/serverless-skills/tree/main/docs/documents/architecture/adr">Decision records</a></li>

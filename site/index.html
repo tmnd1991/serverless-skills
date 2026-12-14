@@ -29,6 +29,7 @@
       <a class="wordmark" href="./" translate="no">skills-<span>server</span></a>
       <nav class="site-nav" aria-label="Main">
         <a class="nav-text" href="#why">Why</a>
+        <a class="nav-text" href="skillsets.html">Skill sets</a>
         <a class="nav-text" href="#how">How it works</a>
         <a class="nav-text" href="#configure">Connect</a>
         <a class="btn btn--primary btn--small" href="get-started.html">Get started</a>
@@ -98,7 +99,8 @@
             <p>Skills live in one repository. A change goes through review, then reaches every agent in about a minute. Nobody copies, pulls or reinstalls anything.</p>
             <ul>
               <li>One source of truth, instead of copies that drift across repositories.</li>
-              <li>A bad change? Restore the previous version, and every agent gets it back.</li>
+              <li>Each team owns its skill set, with its own version and its own pipeline.</li>
+              <li>A bad change? Restore the previous version of that skill set, and every agent gets it back.</li>
               <li>Skills ship with their scripts and templates, not only instructions.</li>
             </ul>
           </article>
@@ -107,11 +109,90 @@
             <h3>Know what gets used</h3>
             <p>Every time an agent loads a skill, the server logs it. You see which skills earn their keep, and which ones nobody opens.</p>
             <ul>
-              <li>Usage per skill and, with company login, per person.</li>
+              <li>Usage per skill, per skill set and, with company login, per person.</li>
               <li>Retire unused skills. Invest in the ones people rely on.</li>
               <li>Show what your skills programme is worth, with numbers.</li>
             </ul>
           </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section--deep sets-section" id="skillsets" aria-labelledby="skillsets-title">
+      <div class="wrap">
+        <div class="section__head">
+          <span class="eyebrow">Skill sets</span>
+          <h2 id="skillsets-title">One server, a skill set per team</h2>
+          <p class="lead">Each team publishes its own skill set, with a name and a version. The server serves them side by side, and every project picks the skill sets and skills it needs.</p>
+        </div>
+
+        <div class="setdemo" data-set-demo>
+          <fieldset class="setdemo__projects">
+            <legend>Pick a project</legend>
+            <label class="project"><input type="radio" name="project" value="@backend,simplify" data-project="payments-api" checked><span><b>payments-api</b><code>@backend,simplify</code></span></label>
+            <label class="project"><input type="radio" name="project" value="@ops,aws-*" data-project="platform"><span><b>platform</b><code>@ops,aws-*</code></span></label>
+            <label class="project"><input type="radio" name="project" value="!@lab" data-project="release-bot"><span><b>release-bot</b><code>!@lab</code></span></label>
+            <label class="project"><input type="radio" name="project" value="" data-project="sandbox"><span><b>sandbox</b><code>no filter</code></span></label>
+          </fieldset>
+
+          <div class="setdemo__board">
+            <p class="setdemo__query">The project’s <code translate="no">.mcp.json</code> ends its URL with <code data-demo-query translate="no"></code></p>
+            <div class="setcards">
+              <article class="setcard" data-set="backend" aria-label="Skill set backend">
+                <div class="setcard__head"><b translate="no">@backend</b><span>2026.12.12</span></div>
+                <span class="setcard__team">Backend team</span>
+                <ul>
+                  <li data-skill="git-commit" translate="no">git-commit</li>
+                  <li data-skill="aws-deploy" translate="no">aws-deploy</li>
+                  <li data-skill="db-migrate" translate="no">db-migrate</li>
+                  <li data-skill="api-review" translate="no">api-review</li>
+                </ul>
+              </article>
+              <article class="setcard" data-set="ops" aria-label="Skill set ops">
+                <div class="setcard__head"><b translate="no">@ops</b><span>2026.12.03</span></div>
+                <span class="setcard__team">Platform team</span>
+                <ul>
+                  <li data-skill="incident" translate="no">incident</li>
+                  <li data-skill="runbook" translate="no">runbook</li>
+                  <li data-skill="aws-costs" translate="no">aws-costs</li>
+                </ul>
+              </article>
+              <article class="setcard" data-set="lab" aria-label="Skill set lab">
+                <div class="setcard__head"><b translate="no">@lab</b><span>2026.11.28</span></div>
+                <span class="setcard__team">Experiments</span>
+                <ul>
+                  <li data-skill="simplify" translate="no">simplify</li>
+                  <li data-skill="glab" translate="no">glab</li>
+                  <li data-skill="prompt-check" translate="no">prompt-check</li>
+                </ul>
+              </article>
+            </div>
+            <p class="setdemo__status" data-demo-status aria-live="polite"></p>
+          </div>
+        </div>
+
+        <ul class="setpoints">
+          <li>
+            <h3>Each team owns its set</h3>
+            <p>Its own repository, its own review, its own version and its own upload. Teams publish on their own schedule.</p>
+          </li>
+          <li>
+            <h3>Mix sets and single skills</h3>
+            <p>A project takes a whole skill set, adds a skill from another one, or leaves one out. One line in the project’s file.</p>
+          </li>
+          <li>
+            <h3>Add a team without touching Terraform</h3>
+            <p>Drop a new skill set into the S3 folder. The server finds it at the next refresh, with no Terraform change.</p>
+          </li>
+          <li>
+            <h3>Bad publishes are refused</h3>
+            <p>A set that cannot be fetched waits and is retried. A publish that breaks the rules, like a skill in two sets, is refused, and the current skills keep serving.</p>
+          </li>
+        </ul>
+
+        <div class="sets-more">
+          <a class="btn btn--primary" href="skillsets.html">How skill sets work</a>
+          <a class="btn btn--ghost" href="skillsets.html#choose">Try the filter</a>
         </div>
       </div>
     </section>
@@ -142,7 +223,7 @@
               <dt>One set for every assistant</dt>
               <dd>Claude Code and GitHub Copilot read the same skills. No copy per tool, no lock-in to one vendor.</dd>
               <dt>Only what the project needs</dt>
-              <dd>Each repository picks its own subset, so agents choose from fewer, better-matched skills.</dd>
+              <dd>Each repository picks its skill sets and skills, so agents choose from fewer, better-matched skills.</dd>
             </dl>
           </section>
           <section class="audience" aria-labelledby="aud-own">
@@ -151,7 +232,7 @@
               <dt>Reviewed like code</dt>
               <dd>Changes go through pull requests, and your pipeline publishes them. Nothing reaches agents without review.</dd>
               <dt>Undo in one step</dt>
-              <dd>Every published version is kept. Roll back by restoring the previous one.</dd>
+              <dd>Every published version is kept. Roll back a skill set by restoring its previous version.</dd>
               <dt>Small running cost</dt>
               <dd>It runs on AWS Lambda and you pay per request. An idle server costs almost nothing.</dd>
             </dl>
@@ -169,11 +250,11 @@
         <ol class="plainsteps">
           <li>
             <h3>Write skills in a repository</h3>
-            <p>A skill is a folder with instructions for the agent, plus any scripts it needs. Your team reviews changes in pull requests.</p>
+            <p>A skill is a folder with instructions for the agent, plus any scripts it needs. A short <code>skillset.yaml</code> names and versions the team’s set. Changes go through pull requests.</p>
           </li>
           <li>
             <h3>Publish on merge</h3>
-            <p>Your pipeline uploads the skills to the server. It picks them up within about a minute, with no redeploy.</p>
+            <p>Your pipeline uploads the skill set to S3. The server picks it up within about a minute, with no redeploy.</p>
           </li>
           <li>
             <h3>Agents load what they need</h3>
@@ -215,14 +296,17 @@
 
             <div class="field">
               <label for="b-filter">Skills filter <span class="muted">(optional)</span></label>
-              <input id="b-filter" name="filter" type="text" spellcheck="false" placeholder="git-*,aws-*,!aws-legacy…" aria-describedby="b-filter-hint b-filter-error">
-              <p class="hint" id="b-filter-hint">Comma-separated globs. Start a pattern with <code>!</code> to exclude.</p>
+              <input id="b-filter" name="filter" type="text" spellcheck="false" placeholder="@backend,simplify,!aws-legacy…" aria-describedby="b-filter-hint b-filter-error">
+              <p class="hint" id="b-filter-hint">Comma-separated. <code>@name</code> adds a skill set, a name or glob adds skills, <code>!</code> removes. <a href="skillsets.html#choose">How it works</a>.</p>
               <p class="field-error" id="b-filter-error" aria-live="polite"></p>
             </div>
 
             <div class="field">
-              <label for="b-names">Test the filter on your skill names</label>
-              <textarea id="b-names" name="names" spellcheck="false" rows="2">hello, git-commit, aws-deploy, aws-legacy</textarea>
+              <label for="b-names">Test it on your skill sets</label>
+              <textarea id="b-names" name="names" spellcheck="false" rows="3" aria-describedby="b-names-hint">backend: git-commit, aws-deploy, aws-legacy
+ops: incident, runbook
+lab: simplify, glab</textarea>
+              <p class="hint" id="b-names-hint">One skill set per line: its name, a colon, then its skills.</p>
               <ul class="preview" data-preview aria-label="Filter result"></ul>
               <p class="preview-summary" data-summary aria-live="polite"></p>
             </div>
@@ -252,7 +336,8 @@
         <ul class="limits">
           <li><strong>No per-skill permissions.</strong> Everyone who gets in can read every skill. Per-project lists narrow what agents see, but they do not restrict access.</li>
           <li><strong>No dashboard yet.</strong> Usage numbers come from a saved CloudWatch Logs Insights query.</li>
-          <li><strong>Rollback covers the whole set.</strong> Restoring a version brings back all skills as they were, not one skill.</li>
+          <li><strong>Rollback works per skill set.</strong> Restoring a version brings back the whole skill set as it was, not one skill.</li>
+          <li><strong>Up to 16 skill sets from S3.</strong> One server loads at most 16 skill set archives.</li>
           <li><strong>Instant updates need the S3 setup.</strong> If skills are packed into the function, a change needs a redeploy.</li>
           <li><strong>Runs on AWS.</strong> You need an AWS account and Terraform to deploy it.</li>
           <li><strong>One Entra ID tenant.</strong> Company login works with a single Microsoft Entra ID tenant.</li>
@@ -283,6 +368,7 @@
       <nav aria-label="Footer">
         <ul>
           <li><a href="get-started.html">Get started</a></li>
+          <li><a href="skillsets.html">Skill sets</a></li>
           <li><a href="https://github.com/tmnd1991/serverless-skills/blob/main/docs/ARCHITECTURE.md">Architecture</a></li>
           <li><a href="get-started.html#reference">Configuration</a></li>
           <li><a href="https://github.com/tmnd1991/serverless-skills/tree/main/docs/documents/architecture/adr">Decision records</a></li>

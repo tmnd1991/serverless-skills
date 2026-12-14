@@ -161,23 +161,136 @@
     return new RegExp(`^${re}$`, "s"); // throws on an invalid range such as [z-a]
   }
 
+  // Mirrors RequestFilter and Visible in src/filter.rs: `@set` and globs add,
+  // `!` tokens subtract last, and no adding token starts from every skill.
+  const SELECTOR_UNSAFE = /[\s,!@*?[\]{}\\]/;
+  const GLOB_META = /[*?[\]{}\\]/;
+  const key = (name) => name.normalize("NFKC").toLowerCase();
+
   function parseFilter(spec) {
-    const include = [];
-    const exclude = [];
+    const f = { addSets: [], add: [], literals: [], excludeSets: [], exclude: [] };
+    const glob = (pat) => {
+      try {
+        return globToRegExp(pat);
+      } catch (e) {
+        throw new Error(`"${pat}": ${e.message}`);
+      }
+    };
     for (const raw of spec.split(",")) {
-      const p = raw.trim();
-      if (!p) continue;
-      const wrap = (pat) => {
-        try {
-          return globToRegExp(pat);
-        } catch (e) {
-          throw new Error(`"${pat}": ${e.message}`);
+      const token = raw.trim();
+      if (!token) continue;
+      const subtract = token.startsWith("!");
+      const rest = subtract ? token.slice(1).trim() : token;
+      if (!rest) throw new Error(`"${token}": nothing after "!"`);
+      if (rest.startsWith("@")) {
+        const name = rest.slice(1).trim();
+        if (!name) throw new Error('"@" needs a skillset name');
+        if (SELECTOR_UNSAFE.test(name)) {
+          throw new Error(`"${token}": a skillset is selected by its exact name, which has no whitespace or any of , ! @ * ? [ ] { } \\`);
         }
-      };
-      if (p.startsWith("!")) exclude.push(wrap(p.slice(1).trim()));
-      else include.push(wrap(p));
+        (subtract ? f.excludeSets : f.addSets).push(name);
+      } else if (subtract) {
+        f.exclude.push(glob(rest));
+      } else {
+        f.add.push(glob(rest));
+        if (!GLOB_META.test(rest)) f.literals.push(rest);
+      }
     }
-    return (name) => (include.length === 0 || include.some((r) => r.test(name))) && !exclude.some((r) => r.test(name));
+    return f;
+  }
+
+  // sets: [{ name: string|null, skills: [string] }]. Throws like the server on an unknown skill set.
+  function choose(f, sets) {
+    const index = (name) => {
+      const i = sets.findIndex((s) => s.name !== null && key(s.name) === key(name));
+      if (i < 0) {
+        const loaded = sets.filter((s) => s.name !== null).map((s) => s.name);
+        throw new Error(`unknown skillset "${name}"; loaded: ${loaded.length ? loaded.join(", ") : "none with a name"}`);
+      }
+      return i;
+    };
+    const added = new Set(f.addSets.map(index));
+    const removed = new Set(f.excludeSets.map(index));
+    const adds = f.addSets.length > 0 || f.add.length > 0;
+    const allows = (i, name) =>
+      (!adds || added.has(i) || f.add.some((r) => r.test(name))) &&
+      !removed.has(i) &&
+      !f.exclude.some((r) => r.test(name));
+    const served = new Set(sets.flatMap((s) => s.skills));
+    const unknown = [...new Set(f.literals.filter((n) => !served.has(n)))];
+    return { allows, unknown };
+  }
+
+  // "backend: git-commit, aws-deploy" per line. A line without a name is a skill set without a manifest.
+  function parseSets(text) {
+    const sets = [];
+    for (const line of text.split("\n")) {
+      const m = line.match(/^\s*([^:,\s][^:,]*?)\s*:(.*)$/);
+      const name = m ? m[1] : null;
+      const skills = (m ? m[2] : line).split(/[\s,]+/).filter(Boolean);
+      if (!m && !skills.length) continue;
+      let set = sets.find((s) => s.name === name || (s.name !== null && name !== null && key(s.name) === key(name)));
+      if (!set) sets.push((set = { name, skills: [] }));
+      for (const n of skills) if (!set.skills.includes(n)) set.skills.push(n);
+    }
+    return sets;
+  }
+
+  // Renders the sets as labelled chip rows. Returns the error text, or "".
+  function renderChoice(previewEl, summaryEl, sets, spec) {
+    let result;
+    let error = "";
+    try {
+      result = choose(parseFilter(spec), sets);
+    } catch (e) {
+      error = e.message;
+    }
+    previewEl.replaceChildren(
+      ...sets.map((set, i) => {
+        const row = document.createElement("li");
+        const label = document.createElement("span");
+        label.className = "preview__set";
+        label.textContent = set.name === null ? "no manifest" : `@${set.name}`;
+        label.translate = false;
+        const chips = document.createElement("ul");
+        chips.setAttribute("aria-label", set.name === null ? "Skills without a skill set name" : `Skill set ${set.name}`);
+        let any = false;
+        chips.append(
+          ...set.skills.map((n) => {
+            const li = document.createElement("li");
+            li.textContent = n;
+            li.translate = false;
+            const on = !error && result.allows(i, n);
+            any ||= on;
+            li.dataset.on = String(on);
+            if (!error) {
+              const sr = document.createElement("span");
+              sr.className = "sr-only";
+              sr.textContent = on ? " (visible)" : " (hidden)";
+              li.append(sr);
+            }
+            return li;
+          }),
+        );
+        row.dataset.any = String(any);
+        row.append(label, chips);
+        return row;
+      }),
+    );
+    const total = sets.reduce((n, s) => n + s.skills.length, 0);
+    if (error) {
+      summaryEl.textContent = "Fix the filter to see which skills match.";
+    } else if (!total) {
+      summaryEl.textContent = "Type skill names to check the filter.";
+    } else {
+      const shown = sets.reduce((n, s, i) => n + s.skills.filter((x) => result.allows(i, x)).length, 0);
+      let text = `${shown} of ${total} skill${total === 1 ? "" : "s"} visible to this project.`;
+      if (result.unknown.length) {
+        text += ` No skill is called ${result.unknown.map((n) => `“${n}”`).join(", ")}: the server ignores ${result.unknown.length === 1 ? "it" : "them"} and logs a warning.`;
+      }
+      summaryEl.textContent = text;
+    }
+    return error;
   }
 
   // ---------- .mcp.json builder ----------
@@ -217,33 +330,12 @@
       root.querySelectorAll("[data-when]").forEach((el) => (el.hidden = el.dataset.when !== auth));
 
       // Filter check and preview
-      let allows = () => true;
-      let filterOk = true;
-      try {
-        allows = parseFilter(filter);
-        filterError.textContent = "";
-        filterInput.removeAttribute("aria-invalid");
-      } catch (e) {
-        filterOk = false;
-        filterError.textContent = `The server would answer -32602 (invalid params): ${e.message}.`;
-        filterInput.setAttribute("aria-invalid", "true");
-      }
-      const names = [...new Set(form.elements.names.value.split(/[\s,]+/).filter(Boolean))];
-      preview.replaceChildren(
-        ...names.map((n) => {
-          const li = document.createElement("li");
-          li.textContent = n;
-          li.translate = false;
-          li.dataset.on = String(filterOk && allows(n));
-          return li;
-        }),
-      );
-      const shown = filterOk ? names.filter((n) => allows(n)).length : 0;
-      summary.textContent = names.length
-        ? filterOk
-          ? `${shown} of ${names.length} skill${names.length === 1 ? "" : "s"} visible to this project.`
-          : "Fix the filter to see which skills match."
-        : "Type skill names to check the filter.";
+      const sets = parseSets(form.elements.names.value);
+      const error = renderChoice(preview, summary, sets, filter);
+      const filterOk = !error;
+      filterError.textContent = error ? `The server would answer -32602 (invalid params): ${error}.` : "";
+      if (error) filterInput.setAttribute("aria-invalid", "true");
+      else filterInput.removeAttribute("aria-invalid");
 
       // Config
       const url = endpointWithFilter(form.elements.endpoint.value, filterOk ? filter : "");
@@ -279,6 +371,57 @@
     render();
   }
 
+  // ---------- Skill set demo (home page) ----------
+  function initSetDemo(root) {
+    const cards = [...root.querySelectorAll("[data-set]")];
+    const sets = cards.map((c) => ({ name: c.dataset.set, skills: [...c.querySelectorAll("[data-skill]")].map((li) => li.dataset.skill) }));
+    const status = root.querySelector("[data-demo-status]");
+    const query = root.querySelector("[data-demo-query]");
+    function render() {
+      const picked = root.querySelector('input[name="project"]:checked');
+      const spec = picked.value;
+      const { allows } = choose(parseFilter(spec), sets);
+      let shown = 0;
+      cards.forEach((card, i) => {
+        let any = false;
+        card.querySelectorAll("[data-skill]").forEach((li) => {
+          const on = allows(i, li.dataset.skill);
+          li.dataset.on = String(on);
+          any ||= on;
+          shown += on;
+        });
+        card.dataset.any = String(any);
+      });
+      query.textContent = spec ? `?skills=${spec}` : "no ?skills= (every skill)";
+      status.textContent = `${picked.dataset.project} sees ${shown} of ${sets.reduce((n, s) => n + s.skills.length, 0)} skills.`;
+    }
+    root.addEventListener("change", render);
+    render();
+  }
+
+  // ---------- Filter playground (skill sets page) ----------
+  function initPlayground(root) {
+    const form = root.querySelector("form");
+    const input = form.elements.filter;
+    const err = root.querySelector("[data-error]");
+    function render() {
+      const error = renderChoice(root.querySelector("[data-preview]"), root.querySelector("[data-summary]"), parseSets(form.elements.sets.value), input.value);
+      err.textContent = error ? `The server would answer -32602 (invalid params): ${error}.` : "";
+      if (error) input.setAttribute("aria-invalid", "true");
+      else input.removeAttribute("aria-invalid");
+    }
+    root.querySelectorAll("[data-try]").forEach((b) =>
+      b.addEventListener("click", () => {
+        input.value = b.dataset.try;
+        render();
+        input.focus();
+      }),
+    );
+    form.addEventListener("input", render);
+    form.addEventListener("submit", (e) => e.preventDefault());
+    render();
+  }
+
   // ---------- Keyboard access to code that scrolls sideways ----------
   function markScrollable() {
     document.querySelectorAll(".code pre, .pane pre").forEach((pre) => {
@@ -293,6 +436,8 @@
   document.querySelectorAll("[data-tabs]").forEach(initTabs);
   document.querySelectorAll("[data-toc]").forEach(initToc);
   document.querySelectorAll("[data-builder]").forEach(initBuilder);
+  document.querySelectorAll("[data-set-demo]").forEach(initSetDemo);
+  document.querySelectorAll("[data-playground]").forEach(initPlayground);
   markScrollable();
   let resizeTimer;
   window.addEventListener("resize", () => {
