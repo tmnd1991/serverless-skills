@@ -10,3 +10,4 @@ Does not belong here: MCP client behaviour (`../claude-code/`), Entra ID behavio
 - [function-url-remaps-www-authenticate-header.md](function-url-remaps-www-authenticate-header.md) — why clients never see `resource_metadata` or `insufficient_scope`
 - [readonlyaccess-policy-can-read-ssm-securestring-parameters.md](readonlyaccess-policy-can-read-ssm-securestring-parameters.md) — SSM or Secrets Manager
 - [provided-al2023-image-has-curl-with-aws-sigv4.md](provided-al2023-image-has-curl-with-aws-sigv4.md) — signed AWS calls without an SDK
+- [lambda-sandbox-has-no-dev-fd.md](lambda-sandbox-has-no-dev-fd.md) — a script works in the Docker image but not on Lambda

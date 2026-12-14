@@ -8,7 +8,7 @@ set -euo pipefail
 : "${BUNDLE_SIGNING_KEY_SECRET_ARN:?}" "${BUNDLE_SIGNING_KEY_SECRET_VERSION:?}"
 ENDPOINT=${AWS_ENDPOINT_URL_SECRETS_MANAGER:-https://secretsmanager.$AWS_REGION.amazonaws.com}
 
-fetch() { # $1=secret ARN  $2=version ID
+fetch() { # $1=variable to print as NAME=value  $2=secret ARN  $3=version ID
   local response
   # Terraform generates alphanumeric secrets, so the JSON string has no escapes.
   local secret='"SecretString" *: *"([A-Za-z0-9]+)"' error='"__type" *: *"([^"]*)"'
@@ -18,23 +18,25 @@ fetch() { # $1=secret ARN  $2=version ID
     curl -sS --max-time 2 -K - --aws-sigv4 "aws:amz:$AWS_REGION:secretsmanager" \
       -H 'X-Amz-Target: secretsmanager.GetSecretValue' \
       -H 'Content-Type: application/x-amz-json-1.1' \
-      -d "{\"SecretId\":\"$1\",\"VersionId\":\"$2\"}" "$ENDPOINT/") || true
+      -d "{\"SecretId\":\"$2\",\"VersionId\":\"$3\"}" "$ENDPOINT/") || true
   if [[ $response =~ $secret ]]; then
-    echo "${BASH_REMATCH[1]}"
+    echo "$1=${BASH_REMATCH[1]}"
     return
   fi
   # Only the error type: the rest of the response can hold sensitive data.
   [[ $response =~ $error ]] || true
-  echo "cannot read secret $1 version $2: ${BASH_REMATCH[1]:-no usable answer}" >&2
+  echo "cannot read secret $2 version $3: ${BASH_REMATCH[1]:-no usable answer}" >&2
   return 1
 }
 
-# Both at once. A failed fetch writes nothing, so its read fails and ends the script.
-exec 3< <(fetch "$MCP_BEARER_TOKEN_SECRET_ARN" "$MCP_BEARER_TOKEN_SECRET_VERSION")
-exec 4< <(fetch "$BUNDLE_SIGNING_KEY_SECRET_ARN" "$BUNDLE_SIGNING_KEY_SECRET_VERSION")
-read -r MCP_BEARER_TOKEN <&3
-read -r BUNDLE_SIGNING_KEY <&4
-exec 3<&- 4<&-
-export MCP_BEARER_TOKEN BUNDLE_SIGNING_KEY
+# Both at once, through one pipe. No <(...): Lambda has no /dev/fd.
+secrets=$(
+  fetch MCP_BEARER_TOKEN "$MCP_BEARER_TOKEN_SECRET_ARN" "$MCP_BEARER_TOKEN_SECRET_VERSION" &
+  token=$!
+  fetch BUNDLE_SIGNING_KEY "$BUNDLE_SIGNING_KEY_SECRET_ARN" "$BUNDLE_SIGNING_KEY_SECRET_VERSION" &
+  wait "$token" && wait $!
+)
+# Unquoted on purpose: one NAME=value per line, and the values are alphanumeric.
+export $secrets
 
 exec "$LAMBDA_TASK_ROOT/skills-server"

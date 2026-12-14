@@ -229,3 +229,17 @@ async fn missing_variable_stops_the_start_and_is_named() {
         assert!(run.requests.is_empty());
     }
 }
+
+/// Bash opens `<(...)` and `>(...)` through `/dev/fd`, which Lambda does not
+/// have. This machine does, so running the script here cannot show it.
+#[test]
+fn script_does_not_need_dev_fd() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("lambda/bootstrap");
+    let script = fs::read_to_string(path).unwrap();
+    let code = script.lines().filter(|l| !l.trim_start().starts_with('#'));
+    for line in code {
+        for construct in ["<(", ">(", "/dev/"] {
+            assert!(!line.contains(construct), "{line}");
+        }
+    }
+}
