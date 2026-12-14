@@ -132,7 +132,7 @@ flowchart LR
 | Function URL | AWS Lambda Function URL (`NONE`, `BUFFERED`) | Public HTTPS endpoint. No AWS auth; the app checks the token. |
 | LWA extension | AWS Lambda Web Adapter, arm64 layer (version set in `lwa_layer_version`, kept current by Renovate) | Turns Lambda invocations into HTTP requests to the app on port 8080. Waits for `/healthz` before it sends traffic. |
 | bootstrap (launcher) | Bash, `curl` (both in the `provided.al2023` image) | The Lambda entry point. Reads the bearer token and the bundle signing key from Secrets Manager, exports them as `MCP_BEARER_TOKEN` and `BUNDLE_SIGNING_KEY`, then replaces itself with `skills-server`. |
-| skills-server | Rust, axum 0.8, rmcp 3.12 | The MCP server. Routes: `GET /healthz` (open), `GET /version` (open, build git SHA; with `Accept: application/json` also the loaded and pending archives), `POST /mcp` (static or Entra bearer token), `GET /bundle/{name}` (open; a signed URL replaces the token). Only with Entra configured, open: `GET /.well-known/oauth-protected-resource`, `GET /.well-known/oauth-protected-resource/mcp`, `GET /.well-known/oauth-authorization-server`, `GET /oauth/authorize` (`302` to Entra without `resource`), `POST /oauth/token` (login grants and listed fields only, forwarded to Entra; other grants get `400`, § 6.1). Unknown paths answer `404`. Holds the skills catalog in memory. |
+| skills-server | Rust, axum, rmcp | The MCP server. Routes: `GET /healthz` (open), `GET /version` (open, build git SHA; with `Accept: application/json` also the loaded and pending archives), `POST /mcp` (static or Entra bearer token), `GET /bundle/{name}` (open; a signed URL replaces the token). Only with Entra configured, open: `GET /.well-known/oauth-protected-resource`, `GET /.well-known/oauth-protected-resource/mcp`, `GET /.well-known/oauth-authorization-server`, `GET /oauth/authorize` (`302` to Entra without `resource`), `POST /oauth/token` (login grants and listed fields only, forwarded to Entra; other grants get `400`, § 6.1). Unknown paths answer `404`. Holds the skills catalog in memory. |
 | Skills bucket | Amazon S3, versioning on, public access blocked | Stores `skills.tar.gz` in S3 mode. Created only when `skills_source = "s3"`. |
 | Secrets | AWS Secrets Manager, default `aws/secretsmanager` key | `<function_name>/bearer-token` and `<function_name>/bundle-signing-key`. |
 | Log group | CloudWatch Logs | `/aws/lambda/<function_name>`, 14-day retention. |
@@ -266,19 +266,21 @@ flowchart TB
 
 # 5. Technology Stack
 
+Dependency versions are not listed here: `Cargo.toml` and `Cargo.lock` (Rust) and `terraform/versions.tf` (Terraform) are the source.
+
 - **Language:** Rust, edition 2024, stable toolchain (`rust-toolchain.toml`, target
   `aarch64-unknown-linux-gnu`).
-- **MCP:** rmcp 3.12 (`server`, `skills-fs`, `transport-streamable-http-server`).
-- **HTTP:** axum 0.8, tokio.
-- **Auth:** `subtle` (constant-time token compare); `jsonwebtoken` 12 with the `aws_lc_rs` backend
+- **MCP:** rmcp (`server`, `skills-fs`, `transport-streamable-http-server`).
+- **HTTP:** axum, tokio.
+- **Auth:** `subtle` (constant-time token compare); `jsonwebtoken` with the `aws_lc_rs` backend
   (JWK and RS256), chosen over the `rust_crypto` backend to avoid the `rsa` crate advisory
   RUSTSEC-2023-0071.
-- **HTTP client:** `reqwest` 0.13 with rustls and aws-lc-rs (JWKS fetch, token forwarding; also used by tests).
+- **HTTP client:** `reqwest` with rustls and aws-lc-rs (JWKS fetch, token forwarding; also used by tests).
   The server trusts only the bundled Mozilla roots (`webpki-root-certs`), not the host store.
 - **JSON:** `serde`, `serde_json` (token claims, OAuth metadata).
 - **Filter:** `globset`.
 - **Skill set manifest:** JSON Schema `schemas/skillset.v1.schema.json`; `build.rs` generates the
-  types with `typify` 0.11. `yaml_serde` parses, `serde_path_to_error` names the failing field.
+  types with `typify`. `yaml_serde` parses, `serde_path_to_error` names the failing field.
   The generated code needs `regress` and `json-serde` at runtime.
 - **S3:** `aws-config`, `aws-sdk-s3`; `flate2` + `tar` to unpack.
 - **Logging:** `tracing`, `tracing-subscriber` (JSON).
@@ -287,8 +289,8 @@ flowchart TB
 - **Dependency gates:** cargo-deny (`deny.toml`), cargo-machete, both from `shell.nix`.
   `deny.toml` allows MPL-2.0 only for `version-ranges`, a build-time dependency of typify.
   cargo-machete ignores `regress` and `json-serde`, which only the generated code uses.
-- **Infrastructure:** Terraform ≥ 1.11, providers `aws ~> 6.0`, `archive ~> 2.4`,
-  `random ~> 3.7`.
+- **Infrastructure:** Terraform with the `aws`, `archive` and `random` providers (minimum Terraform
+  version and provider constraints: `terraform/versions.tf`).
 - **Runtime:** AWS Lambda `provided.al2023` arm64, AWS Lambda Web Adapter layer.
 
 # 6. Cross-Cutting Concerns

@@ -56,7 +56,7 @@ For GitLab, see [Publish from GitLab](publish-from-gitlab.md).
 ## Skill set size
 
 The catalog holds every skill file in memory. A refresh builds the new catalog while the old one
-still serves, so for a moment memory holds both. Measured with rmcp 3.13:
+still serves, so for a moment memory holds both. Measured with the rmcp release current when this was written (see `Cargo.lock`):
 
 | Skill set | Files | Catalog in memory | Peak during a refresh |
 |---|---|---|---|

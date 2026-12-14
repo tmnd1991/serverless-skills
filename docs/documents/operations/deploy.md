@@ -1,6 +1,6 @@
 # Deploy
 
-Prerequisites: Terraform 1.11 or later, the AWS CLI and AWS credentials. To deploy over a version that
+Prerequisites: Terraform (the minimum version is in `terraform/versions.tf`), the AWS CLI and AWS credentials. To deploy over a version that
 kept its secrets in the state, read
 [Upgrade from secrets in the state](#upgrade-from-secrets-in-the-state) first.
 
