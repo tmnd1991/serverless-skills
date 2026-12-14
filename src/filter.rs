@@ -66,7 +66,7 @@ impl SkillFilter {
 pub(crate) struct RequestFilter {
     add_sets: Vec<String>,
     add: Option<GlobSet>,
-    /// Added names without a wildcard: each must exist.
+    /// Added names without a wildcard; one that no skill has is logged and ignored.
     literals: Vec<String>,
     exclude_sets: Vec<String>,
     exclude: GlobSet,
@@ -107,6 +107,9 @@ impl RequestFilter {
                 Some(rest) => (true, rest.trim()),
                 None => (false, token),
             };
+            if rest.is_empty() {
+                return Err(format!("{token:?}: nothing after \"!\""));
+            }
             if let Some(name) = rest.strip_prefix('@') {
                 let name = skillset_name(token, name)?;
                 if subtract {
@@ -123,6 +126,11 @@ impl RequestFilter {
                     filter.literals.push(rest.to_owned());
                 }
             }
+        }
+        if !filter.add_sets.is_empty() && any_add {
+            tracing::warn!(
+                "skills filter mixes @skillset and skill names; both add (a glob no longer narrows a skillset)"
+            );
         }
         filter.add = any_add
             .then(|| add.build())
@@ -312,12 +320,19 @@ fn resolve(snapshot: &Snapshot, f: RequestFilter) -> Result<Choice, ErrorData> {
     for i in indices(snapshot, &f.exclude_sets)? {
         removed[i] = true;
     }
-    for name in &f.literals {
-        if !snapshot.members().any(|(_, s)| s.frontmatter.name == *name) {
-            return Err(ErrorData::invalid_params(
-                format!("no skill named {name:?}"),
-                None,
-            ));
+    // A plain name that no loaded skill has matches nothing. It must not fail
+    // the request: the skill may be renamed or its archive still pending.
+    if !f.literals.is_empty() {
+        let served: std::collections::HashSet<&str> = snapshot
+            .members()
+            .map(|(_, s)| s.frontmatter.name.as_str())
+            .collect();
+        for name in f.literals.iter().filter(|n| !served.contains(n.as_str())) {
+            tracing::warn!(
+                skill = %name,
+                pending = snapshot.pending.len(),
+                "requested skill is not served; ignoring"
+            );
         }
     }
     Ok(Choice {
@@ -412,16 +427,22 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_plain_name_is_refused() {
+    fn an_unknown_plain_name_matches_nothing() {
         let (_keep, catalog) = two();
-        let err = names(&catalog, Some("@one,simplfy")).unwrap_err();
-        assert!(
-            err.message.contains("no skill named \"simplfy\""),
-            "{}",
-            err.message
+        assert_eq!(
+            names(&catalog, Some("@one,simplfy")).unwrap(),
+            names(&catalog, Some("@one")).unwrap()
         );
+        assert!(names(&catalog, Some("simplfy")).unwrap().is_empty());
         assert!(names(&catalog, Some("simplfy*")).unwrap().is_empty());
         assert!(names(&catalog, Some("!simplfy")).is_ok());
+    }
+
+    #[test]
+    fn an_empty_subtraction_is_refused() {
+        assert!(RequestFilter::parse("!").is_err());
+        assert!(RequestFilter::parse("! ").is_err());
+        assert!(RequestFilter::parse("a,!").is_err());
     }
 
     #[test]

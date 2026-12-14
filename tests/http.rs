@@ -317,13 +317,9 @@ async fn skillset_manifest_hides_other_skills_and_query_narrows_it() {
         ["git-commit"]
     );
     // `hello` is outside the manifest, so a request cannot add it.
-    let hidden = call(&base, "?skills=git-*,hello", "skills/list", json!({})).await;
-    assert!(
-        hidden["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("no skill named \"hello\""),
-        "{hidden}"
+    assert_eq!(
+        names(&call(&base, "?skills=git-*,hello", "skills/list", json!({})).await),
+        ["git-commit"]
     );
 
     let listed = call(&base, "", "resources/list", json!({})).await;
@@ -402,13 +398,10 @@ async fn several_skillsets_are_served_together_and_selected_by_name() {
         ["aws", "git", "hello"]
     );
     assert_eq!(skill_names(&list("?skills=!@one").await), ["hello"]);
-    let typo = list("?skills=@one,helo").await;
-    assert!(
-        typo["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("no skill named \"helo\""),
-        "{typo}"
+    // A name no skill has matches nothing and does not fail the request.
+    assert_eq!(
+        skill_names(&list("?skills=@one,helo").await),
+        ["aws", "git"]
     );
 
     let unknown = list("?skills=@nope").await;

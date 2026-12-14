@@ -376,11 +376,12 @@ Skills that are not chosen are left out of `skills/list` and `resources/list`, a
 answers as if they didn't exist. A request only chooses among what the server serves: skills a
 [skill set manifest](#skill-set-manifest) leaves out stay out.
 
-Errors are `-32602`: an invalid glob, an unknown or not yet loaded skill set (the message lists
-the loaded skill sets and how many archives are pending), a pattern after `@`, and a plain skill
-name (no `* ? [ ] { } \\`) that no skill has, so a typo is not silent. A glob that matches
-nothing is not an error. This is a convenience, not access control: anyone with the token can
-drop the parameter.
+Errors are `-32602`: an invalid glob (or an empty `!`), an unknown or not yet loaded skill set
+(the message lists the loaded skill sets and how many archives are pending), and a pattern after
+`@`. A glob or a plain skill name (no `* ? [ ] { } \`) that matches no loaded skill is not an
+error: it matches nothing, and a plain name is logged as a warning on the server, so a renamed
+skill or a pending archive does not break the other skills. This is a convenience, not access
+control: anyone with the token can drop the parameter.
 
 > **Changed:** `@backend,git-*` used to mean `git-*` inside `backend`. A glob now adds, so it
 > means all of `backend` plus `git-*` from every skill set. Use `@backend,!git-old` to subtract.
