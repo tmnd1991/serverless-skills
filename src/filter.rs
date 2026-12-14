@@ -1,10 +1,11 @@
 //! Per-request skill filter from the `?skills=` query parameter.
 //!
-//! A comma-separated list of globs matched against skill names; a `!` prefix
-//! excludes. A skill is visible when it matches some include (or there are no
-//! includes) and no exclude. A token `@<skillset>` first selects skill sets by
-//! exact name. This narrows what a client sees; it is not authorization,
-//! since anyone holding the token can drop the parameter.
+//! A comma-separated list of tokens. `@<skillset>` adds every skill of a skill
+//! set (exact name); a bare name or glob adds the matching skills of all skill
+//! sets; a `!` prefix subtracts, and applies last. Without any adding token the
+//! base is every skill, so `!legacy` means "all but `legacy`". Without the
+//! parameter a client sees everything. This chooses what a client sees; it is
+//! not authorization, since anyone holding the token can drop the parameter.
 
 use std::{collections::HashMap, sync::Arc};
 
@@ -59,49 +60,89 @@ impl SkillFilter {
     }
 }
 
-/// What a client asks for with `?skills=`: optional skillset names, written
-/// `@<skillset>`, and the skill patterns that apply inside them.
+/// What a client asks for with `?skills=`: skill sets (`@<skillset>`) and
+/// skill globs to add, and the same two kinds of token to subtract.
 #[derive(Debug)]
 pub(crate) struct RequestFilter {
-    skillsets: Vec<String>,
-    patterns: SkillFilter,
+    add_sets: Vec<String>,
+    add: Option<GlobSet>,
+    /// Added names without a wildcard; one that no skill has is logged and ignored.
+    literals: Vec<String>,
+    exclude_sets: Vec<String>,
+    exclude: GlobSet,
+}
+
+/// Whether `pattern` is a plain skill name.
+fn is_literal(pattern: &str) -> bool {
+    !pattern.contains(['*', '?', '[', ']', '{', '}', '\\'])
+}
+
+fn skillset_name(token: &str, name: &str) -> Result<String, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("\"@\" needs a skillset name".into());
+    }
+    if !is_selectable(name) {
+        return Err(format!(
+            "{token:?}: a skillset is selected by its exact name, which has no whitespace or any of , ! @ * ? [ ] {{ }} \\"
+        ));
+    }
+    Ok(name.to_owned())
 }
 
 impl RequestFilter {
-    /// Parse `@backend,@ops,git-*,!legacy`. A skillset is an exact name.
+    /// Parse `@lab,simplify,glab,!old`. A skillset is an exact name.
     pub(crate) fn parse(spec: &str) -> Result<Self, String> {
-        let mut skillsets = Vec::new();
-        let mut patterns = Vec::new();
+        let mut filter = Self {
+            add_sets: Vec::new(),
+            add: None,
+            literals: Vec::new(),
+            exclude_sets: Vec::new(),
+            exclude: GlobSet::empty(),
+        };
+        let (mut add, mut exclude) = (GlobSetBuilder::new(), GlobSetBuilder::new());
+        let mut any_add = false;
         for token in spec.split(',').map(str::trim).filter(|t| !t.is_empty()) {
-            if token
-                .strip_prefix('!')
-                .is_some_and(|rest| rest.trim_start().starts_with('@'))
-            {
-                return Err(format!(
-                    "{token:?}: a skillset cannot be excluded; leave it out of the @ list"
-                ));
+            let (subtract, rest) = match token.strip_prefix('!') {
+                Some(rest) => (true, rest.trim()),
+                None => (false, token),
+            };
+            if rest.is_empty() {
+                return Err(format!("{token:?}: nothing after \"!\""));
             }
-            match token.strip_prefix('@') {
-                Some(name) => {
-                    let name = name.trim();
-                    if name.is_empty() {
-                        return Err("\"@\" needs a skillset name".into());
-                    }
-                    if !is_selectable(name) {
-                        return Err(format!(
-                            "{token:?}: a skillset is selected by its exact name, which has no whitespace or any of , ! @ * ? [ ] {{ }} \\"
-                        ));
-                    }
-                    skillsets.push(name.to_owned());
+            if let Some(name) = rest.strip_prefix('@') {
+                let name = skillset_name(token, name)?;
+                if subtract {
+                    filter.exclude_sets.push(name);
+                } else {
+                    filter.add_sets.push(name);
                 }
-                None => patterns.push(token),
+            } else if subtract {
+                exclude.add(Glob::new(rest).map_err(|e| e.to_string())?);
+            } else {
+                any_add = true;
+                add.add(Glob::new(rest).map_err(|e| e.to_string())?);
+                if is_literal(rest) {
+                    filter.literals.push(rest.to_owned());
+                }
             }
         }
-        let patterns = SkillFilter::from_patterns(patterns).map_err(|e| e.to_string())?;
-        Ok(Self {
-            skillsets,
-            patterns,
-        })
+        if !filter.add_sets.is_empty() && any_add {
+            tracing::warn!(
+                "skills filter mixes @skillset and skill names; both add (a glob no longer narrows a skillset)"
+            );
+        }
+        filter.add = any_add
+            .then(|| add.build())
+            .transpose()
+            .map_err(|e| e.to_string())?;
+        filter.exclude = exclude.build().map_err(|e| e.to_string())?;
+        Ok(filter)
+    }
+
+    /// Whether the request adds anything; if not, its base is every skill.
+    fn adds(&self) -> bool {
+        !self.add_sets.is_empty() || self.add.is_some()
     }
 
     /// The filter carried by an HTTP request, if any.
@@ -117,31 +158,35 @@ impl RequestFilter {
     }
 }
 
+/// A parsed request resolved against one snapshot.
+#[derive(Debug)]
+struct Choice {
+    filter: RequestFilter,
+    /// Per skill set: whether the request added it.
+    added: Vec<bool>,
+    /// Per skill set: whether the request subtracted it.
+    removed: Vec<bool>,
+}
+
 /// The skills a request may see, and which resource URIs belong to them.
 pub(crate) struct Visible {
     snapshot: Arc<Snapshot>,
-    /// Per skill set: whether the request selected it.
-    selected: Vec<bool>,
-    patterns: Option<SkillFilter>,
+    choice: Option<Choice>,
     /// The visible skills, ordered by URI.
     pub(crate) skills: Vec<Skill>,
 }
 
 impl Visible {
-    /// A skill is visible when it is in a selected skill set, in the skill
-    /// set's manifest, and passes the request's patterns.
+    /// A skill is visible when it is in the skill set's manifest, is added by
+    /// the request (or the request adds nothing) and is not subtracted.
     pub(crate) fn new(
         snapshot: Arc<Snapshot>,
         filter: Option<RequestFilter>,
     ) -> Result<Self, ErrorData> {
-        let (selected, patterns) = match filter {
-            None => (vec![true; snapshot.sets.len()], None),
-            Some(f) => (select(&snapshot, &f.skillsets)?, Some(f.patterns)),
-        };
+        let choice = filter.map(|f| resolve(&snapshot, f)).transpose()?;
         let mut visible = Self {
             snapshot,
-            selected,
-            patterns,
+            choice,
             skills: Vec::new(),
         };
         visible.skills = visible
@@ -154,7 +199,12 @@ impl Visible {
     }
 
     fn allows_name(&self, set: usize, name: &str) -> bool {
-        self.selected[set] && self.patterns.as_ref().is_none_or(|p| p.allows(name))
+        let Some(c) = &self.choice else {
+            return true;
+        };
+        let f = &c.filter;
+        let base = !f.adds() || c.added[set] || f.add.as_ref().is_some_and(|a| a.is_match(name));
+        base && !c.removed[set] && !f.exclude.is_match(name)
     }
 
     /// The state this request reads from.
@@ -229,38 +279,67 @@ impl Visible {
     }
 }
 
-/// Which skill sets a request selected. Without `@` tokens, all of them.
-fn select(snapshot: &Snapshot, names: &[String]) -> Result<Vec<bool>, ErrorData> {
-    if names.is_empty() {
-        return Ok(vec![true; snapshot.sets.len()]);
+/// Index of each named skill set, or an error that lists the loaded ones.
+fn indices(snapshot: &Snapshot, names: &[String]) -> Result<Vec<usize>, ErrorData> {
+    names
+        .iter()
+        .map(|name| {
+            snapshot.set_named(name).ok_or_else(|| {
+                let loaded: Vec<&str> = snapshot
+                    .sets
+                    .iter()
+                    .filter_map(|s| s.name.as_deref())
+                    .collect();
+                let not_yet = match snapshot.pending.len() {
+                    0 => String::new(),
+                    n => format!("; {n} archive(s) not loaded yet"),
+                };
+                ErrorData::invalid_params(
+                    format!(
+                        "unknown skillset {name:?}; loaded: {}{not_yet}",
+                        if loaded.is_empty() {
+                            "none with a name".to_owned()
+                        } else {
+                            loaded.join(", ")
+                        }
+                    ),
+                    None,
+                )
+            })
+        })
+        .collect()
+}
+
+/// Resolve a request's tokens against the skill sets and skills of `snapshot`.
+fn resolve(snapshot: &Snapshot, f: RequestFilter) -> Result<Choice, ErrorData> {
+    let mut added = vec![false; snapshot.sets.len()];
+    let mut removed = vec![false; snapshot.sets.len()];
+    for i in indices(snapshot, &f.add_sets)? {
+        added[i] = true;
     }
-    let mut selected = vec![false; snapshot.sets.len()];
-    for name in names {
-        let Some(index) = snapshot.set_named(name) else {
-            let loaded: Vec<&str> = snapshot
-                .sets
-                .iter()
-                .filter_map(|s| s.name.as_deref())
-                .collect();
-            let not_yet = match snapshot.pending.len() {
-                0 => String::new(),
-                n => format!("; {n} archive(s) not loaded yet"),
-            };
-            return Err(ErrorData::invalid_params(
-                format!(
-                    "unknown skillset {name:?}; loaded: {}{not_yet}",
-                    if loaded.is_empty() {
-                        "none with a name".to_owned()
-                    } else {
-                        loaded.join(", ")
-                    }
-                ),
-                None,
-            ));
-        };
-        selected[index] = true;
+    for i in indices(snapshot, &f.exclude_sets)? {
+        removed[i] = true;
     }
-    Ok(selected)
+    // A plain name that no loaded skill has matches nothing. It must not fail
+    // the request: the skill may be renamed or its archive still pending.
+    if !f.literals.is_empty() {
+        let served: std::collections::HashSet<&str> = snapshot
+            .members()
+            .map(|(_, s)| s.frontmatter.name.as_str())
+            .collect();
+        for name in f.literals.iter().filter(|n| !served.contains(n.as_str())) {
+            tracing::warn!(
+                skill = %name,
+                pending = snapshot.pending.len(),
+                "requested skill is not served; ignoring"
+            );
+        }
+    }
+    Ok(Choice {
+        filter: f,
+        added,
+        removed,
+    })
 }
 
 #[cfg(test)]
@@ -271,41 +350,28 @@ mod tests {
         tests::{limits, write_manifest, write_skill},
     };
 
-    fn patterns(spec: &str) -> SkillFilter {
-        RequestFilter::parse(spec).unwrap().patterns
-    }
-
     #[test]
-    fn include_exclude_semantics() {
-        let f = patterns("git-*, aws-*, !aws-legacy");
-        assert!(f.allows("git-commit"));
-        assert!(f.allows("aws-lambda"));
-        assert!(!f.allows("aws-legacy"));
-        assert!(!f.allows("hello"));
-
-        let only_exclude = patterns("!secret-*");
-        assert!(only_exclude.allows("hello"));
-        assert!(!only_exclude.allows("secret-x"));
-
-        assert!(patterns("").allows("anything"));
+    fn tokens_are_sorted_into_adds_and_subtractions() {
+        let f = RequestFilter::parse("@backend, @Ops ,git-*,simplify,!old,!@legacy").unwrap();
+        assert_eq!(f.add_sets, ["backend", "Ops"]);
+        assert_eq!(f.exclude_sets, ["legacy"]);
+        assert_eq!(f.literals, ["simplify"]);
+        assert!(f.adds());
+        assert!(f.add.as_ref().unwrap().is_match("git-x"));
+        assert!(f.exclude.is_match("old"));
+        assert!(!RequestFilter::parse("!old").unwrap().adds());
+        assert!(!RequestFilter::parse("").unwrap().adds());
         assert!(RequestFilter::parse("[").is_err());
-    }
-
-    #[test]
-    fn skillset_tokens_are_separated_from_patterns() {
-        let f = RequestFilter::parse("@backend, @Ops ,git-*,!old").unwrap();
-        assert_eq!(f.skillsets, ["backend", "Ops"]);
-        assert!(f.patterns.allows("git-x"));
-        assert!(!f.patterns.allows("old"));
+        assert!(RequestFilter::parse("![").is_err());
     }
 
     #[test]
     fn skillset_selectors_are_exact_names_only() {
-        for bad in [
-            "@", "@ ", "@back*", "@a?b", "@{a,b}", "@[a]", "!@a", "! @a", "@@a",
-        ] {
+        for bad in ["@", "@ ", "@back*", "@a?b", "@{a,b}", "@[a]", "!@", "@@a"] {
             assert!(RequestFilter::parse(bad).is_err(), "{bad} was accepted");
         }
+        assert!(RequestFilter::parse("!@a").is_ok());
+        assert!(RequestFilter::parse("! @a").is_ok());
     }
 
     /// Two skill sets: `one` has `git`, `aws`; `two` has `hello`, `aws-x`.
@@ -335,17 +401,48 @@ mod tests {
     }
 
     #[test]
-    fn skillset_selection_narrows_before_patterns() {
+    fn tokens_add_and_bang_subtracts() {
+        let (_keep, catalog) = two();
+        let n = |spec| names(&catalog, spec).unwrap();
+        assert_eq!(n(None), ["aws-x", "aws", "git", "hello"]);
+        assert_eq!(n(Some("")), ["aws-x", "aws", "git", "hello"]);
+        assert_eq!(n(Some("@one")), ["aws", "git"]);
+        assert_eq!(n(Some("@TWO,@one")).len(), 4);
+        // A skill set plus a skill of another one.
+        assert_eq!(n(Some("@one,hello")), ["aws", "git", "hello"]);
+        // A glob adds from every skill set; it no longer narrows `@one`.
+        assert_eq!(n(Some("@one,aws*")), ["aws-x", "aws", "git"]);
+        assert_eq!(n(Some("aws*")), ["aws-x", "aws"]);
+        // The same skill twice is listed once.
+        assert_eq!(n(Some("@one,git")), ["aws", "git"]);
+        // Subtraction applies last, whatever the order.
+        assert_eq!(n(Some("@two,!aws-*")), ["hello"]);
+        assert_eq!(n(Some("!aws-*,@two")), ["hello"]);
+        // Only subtractions start from every skill.
+        assert_eq!(n(Some("!aws-*")), ["aws", "git", "hello"]);
+        assert_eq!(n(Some("!@one")), ["aws-x", "hello"]);
+        assert_eq!(n(Some("@one,!@one")), Vec::<String>::new());
+        // A glob that matches nothing is not an error.
+        assert_eq!(n(Some("zzz*")), Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_unknown_plain_name_matches_nothing() {
         let (_keep, catalog) = two();
         assert_eq!(
-            names(&catalog, None).unwrap(),
-            ["aws-x", "aws", "git", "hello"]
+            names(&catalog, Some("@one,simplfy")).unwrap(),
+            names(&catalog, Some("@one")).unwrap()
         );
-        assert_eq!(names(&catalog, Some("@one")).unwrap(), ["aws", "git"]);
-        assert_eq!(names(&catalog, Some("@TWO,@one")).unwrap().len(), 4);
-        assert_eq!(names(&catalog, Some("@one,aws*")).unwrap(), ["aws"]);
-        assert_eq!(names(&catalog, Some("@two,!aws-*")).unwrap(), ["hello"]);
-        assert_eq!(names(&catalog, Some("aws*")).unwrap(), ["aws-x", "aws"]);
+        assert!(names(&catalog, Some("simplfy")).unwrap().is_empty());
+        assert!(names(&catalog, Some("simplfy*")).unwrap().is_empty());
+        assert!(names(&catalog, Some("!simplfy")).is_ok());
+    }
+
+    #[test]
+    fn an_empty_subtraction_is_refused() {
+        assert!(RequestFilter::parse("!").is_err());
+        assert!(RequestFilter::parse("! ").is_err());
+        assert!(RequestFilter::parse("a,!").is_err());
     }
 
     #[test]

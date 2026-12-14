@@ -42,7 +42,7 @@ skills:                 # optional globs; `!` excludes
 
 - **Membership.** `skills` uses the `?skills=` pattern rules, one pattern per list item. A skill
   outside the skill set is served as if it did not exist, on every MCP method. A request's
-  `?skills=` narrows the skill set further.
+  `?skills=` chooses among the skills the manifest serves and cannot add a hidden one.
 - **Validation.** Unknown fields, a `manifestVersion` other than `1`, a blank `name` or
   `version`, an empty `skills` list and an invalid glob make the manifest invalid. An empty list
   is refused because the pattern rules would read it as "every skill".

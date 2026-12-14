@@ -313,6 +313,11 @@ async fn skillset_manifest_hides_other_skills_and_query_narrows_it() {
         ["aws-lambda", "git-commit"]
     );
     assert_eq!(
+        names(&call(&base, "?skills=git-*,hel*", "skills/list", json!({})).await),
+        ["git-commit"]
+    );
+    // `hello` is outside the manifest, so a request cannot add it.
+    assert_eq!(
         names(&call(&base, "?skills=git-*,hello", "skills/list", json!({})).await),
         ["git-commit"]
     );
@@ -387,7 +392,17 @@ async fn several_skillsets_are_served_together_and_selected_by_name() {
         skill_names(&list("?skills=@one,@two,!aws").await),
         ["git", "hello"]
     );
-    assert_eq!(skill_names(&list("?skills=@one,g*").await), ["git"]);
+    // Tokens add: a skill set plus a skill of the other one; `!` subtracts last.
+    assert_eq!(
+        skill_names(&list("?skills=@one,hello").await),
+        ["aws", "git", "hello"]
+    );
+    assert_eq!(skill_names(&list("?skills=!@one").await), ["hello"]);
+    // A name no skill has matches nothing and does not fail the request.
+    assert_eq!(
+        skill_names(&list("?skills=@one,helo").await),
+        ["aws", "git"]
+    );
 
     let unknown = list("?skills=@nope").await;
     let message = unknown["error"]["message"].as_str().unwrap();

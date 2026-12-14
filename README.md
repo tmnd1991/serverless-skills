@@ -351,25 +351,46 @@ transport, enter `$URL`, and add the header `Authorization: Bearer $TOKEN`.
 
 ### Filtering skills per client
 
-Add `?skills=` to the endpoint URL to limit what a client sees: comma-separated globs matched
-against skill names, with `!` to exclude, e.g. `$URL?skills=git-*,aws-*,!aws-legacy`. Skills that
-don't match are left out of `skills/list` and `resources/list`, and reading them answers as if
-they didn't exist. An invalid pattern returns `-32602`. This is a convenience, not access
-control: anyone with the token can drop the parameter.
+Add `?skills=` to the endpoint URL to choose what a client sees. Without it, a client sees every
+skill. With it, the value is a comma-separated list of tokens, and each one adds to what is seen:
 
-With [several skill sets](#several-skill-sets), a token `@<skillset>` selects a skill set by its
-exact name (case-insensitive, no patterns). The other tokens then apply inside the selected
-skill sets:
+| Token | Adds |
+|---|---|
+| `@lab` | every skill of the skill set `lab` (exact name, case-insensitive, no patterns) |
+| `simplify` | the skill `simplify`, from whichever skill set has it |
+| `git-*` | every skill whose name matches the glob, from all skill sets |
+| `!aws-legacy`, `!@old` | removes a skill, a glob or a whole skill set from the result |
+
+What a client sees is the union of the adding tokens minus everything a `!` token matches. `!`
+applies last, so the order of the tokens does not matter. If a request has only `!` tokens, it
+starts from every skill.
 
 | `?skills=` | Skills seen |
 |---|---|
-| `@backend` | every skill of `backend` |
-| `@backend,@ops` | every skill of both |
-| `@backend,git-*,!git-old` | `git-*` of `backend`, without `git-old` |
-| `git-*` | `git-*` of all skill sets, as before |
+| (none) | every skill |
+| `@lab,simplify,glab` | the `lab` skill set, plus `simplify` and `glab` |
+| `git-*,aws-*,!aws-legacy` | `git-*` and `aws-*`, without `aws-legacy` |
+| `@backend,!git-old` | all skills of `backend` minus the skill `git-old` |
+| `!@legacy` | every skill except those of the `legacy` skill set |
 
-An unknown or not yet loaded skill set, a pattern after `@` and `!@name` return `-32602`; the
-message lists the loaded skill sets and how many archives are pending.
+To take a skill set and leave one skill out, add the set and subtract the skill:
+`?skills=@backend,!git-old` is every skill of `backend` except `git-old`. The `!` token removes
+`git-old` from the result wherever it comes from, and it works the same for a glob
+(`@backend,!git-*`) or a skill set (`@backend,@ops,!@ops` is just `backend`).
+
+Skills that are not chosen are left out of `skills/list` and `resources/list`, and reading them
+answers as if they didn't exist. A request only chooses among what the server serves: skills a
+[skill set manifest](#skill-set-manifest) leaves out stay out.
+
+Errors are `-32602`: an invalid glob (or an empty `!`), an unknown or not yet loaded skill set
+(the message lists the loaded skill sets and how many archives are pending), and a pattern after
+`@`. A glob or a plain skill name (no `* ? [ ] { } \`) that matches no loaded skill is not an
+error: it matches nothing, and a plain name is logged as a warning on the server, so a renamed
+skill or a pending archive does not break the other skills. This is a convenience, not access
+control: anyone with the token can drop the parameter.
+
+> **Changed:** `@backend,git-*` used to mean `git-*` inside `backend`. A glob now adds, so it
+> means all of `backend` plus `git-*` from every skill set. Use `@backend,!git-old` to subtract.
 
 ### Skill set manifest
 
@@ -393,8 +414,8 @@ skills:                 # optional; omit it to serve every skill in the root
   the format. It is published at `https://raw.githubusercontent.com/tmnd1991/serverless-skills/main/schemas/skillset.v1.schema.json`. Validate manifests against it in CI too. The
   server generates its types from it at build time (`build.rs`), so both apply the same rules.
 - `skills` uses the same globs as `?skills=`, one per list item, with `!` to exclude. Skills
-  outside the skill set are served as if they did not exist. A client's `?skills=` narrows the
-  skill set further.
+  outside the skill set are served as if they did not exist. A client's `?skills=` can only choose
+  among the skills the skill set serves.
 - Without `skillset.yaml`, every skill in the root is served.
 - `name` identifies the skill set when [several are served](#several-skill-sets); `version` is
   reported by `/version` and the logs.

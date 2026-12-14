@@ -21,8 +21,8 @@ Constraints from the user:
   served when it appears. A late archive that clashes with skills already served is handled
   without evicting them.
 - A duplicate skill inside one archive aborts. A skill set without skills aborts.
-- Clients select skill sets with `skills=@<skillset>,<skill-pattern>`: exact skill set names,
-  no patterns.
+- Clients select skill sets with `skills=@<skillset>`: exact skill set names, no patterns. Tokens
+  are additive (issue #43): skill names and globs add skills from every skill set.
 - `/version` lists the loaded and the pending archives.
 
 ## Decision
@@ -68,8 +68,10 @@ A skill can move between archives in either publish order.
 served archives leave, and the candidate's total is checked again before the swap.
 
 **Client filter.** `RequestFilter` splits `?skills=` into `@name` tokens and patterns. Names select
-skill sets (union, exact, case-insensitive). Patterns apply inside them. A pattern character
-after `@`, `!@name`, an empty `@`, or an unknown or pending skill set returns `-32602`. The unknown
+skill sets (union, exact, case-insensitive). Patterns add skills by name from every skill set,
+and `!` tokens subtract last: `@backend,!git-old` is all skills of `backend` minus `git-old`. A pattern character after `@`, an empty `@` or `!`, or an unknown
+or pending skill set returns `-32602`. A plain skill name that no loaded skill has matches
+nothing and is logged as a warning. The unknown
 skill set message lists the loaded skill sets and counts the pending archives.
 
 **`/version`.** The body stays the git SHA. With `Accept: application/json` it returns
