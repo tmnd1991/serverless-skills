@@ -39,5 +39,4 @@ Use a dedicated subagent for docs.
 
 ## Sync target
 
-<!-- TODO(owner): confirm whether docs are synced to Confluence or elsewhere. -->
-None known. Docs live in this repository.
+None. Docs live in this repository. `site/` is published to GitHub Pages by `.github/workflows/pages.yml`; `docs/` is not copied elsewhere.
