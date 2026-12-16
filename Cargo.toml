@@ -54,6 +54,11 @@ syn = "3"
 [dev-dependencies]
 tempfile = "3.27.0"
 
+# Line tables keep file:line in backtraces and halve incremental test builds:
+# full debug info makes each test binary about 57 MB to link.
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.release]
 lto = true
 codegen-units = 1

@@ -4,10 +4,15 @@
 # When no file that the gates read has changed, the job passes without running them.
 # Not an `on: paths` filter: main requires the check-full status, and a skipped
 # workflow never reports it.
+# Runs on main too, so pull requests can restore the Rust build cache that main
+# saves: GitHub shares a cache only with the branch that saved it and with
+# pull requests whose base branch saved it.
 name: Check
 
 on:
   pull_request:
+  push:
+    branches: [main]
 
 permissions:
   contents: read
@@ -18,7 +23,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          # HEAD is the merge commit of the pull request, HEAD^1 its base.
+          # On a pull request, HEAD is its merge commit and HEAD^1 its base.
+          # On main, HEAD is the pushed commit and HEAD^1 its parent.
           fetch-depth: 2
       - id: changes
         run: |
@@ -36,5 +42,9 @@ jobs:
           terraform_version: "<2.0.0"
           # The wrapper only exposes step outputs; the script needs the plain binary.
           terraform_wrapper: false
+      # Caches ~/.cargo and the dependencies in target/. The key covers rustc,
+      # Cargo.lock and Cargo.toml.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: steps.changes.outputs.run == 'true'
       - run: nix-shell --run scripts/check-full.sh
         if: steps.changes.outputs.run == 'true'
