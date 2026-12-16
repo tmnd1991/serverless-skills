@@ -1,6 +1,6 @@
-# skills-server Architecture
+# serverless-skills Architecture
 
-C4 description of the skills-server. Read it before you change structure, boundaries or
+C4 description of the serverless-skills. Read it before you change structure, boundaries or
 contracts. Update the affected sections in the same pull request as the change.
 
 ## Table of Contents
@@ -18,7 +18,7 @@ contracts. Update the affected sections in the same pull request as the change.
 
 ## 1.1 Purpose
 
-The skills-server is an MCP server that serves a folder of Agent Skills (SEP-2640) over
+The serverless-skills is an MCP server that serves a folder of Agent Skills (SEP-2640) over
 Streamable HTTP. Each `skills/<name>/SKILL.md` folder is one skill. Every file in the folder is
 a `skill://<name>/<path>` resource.
 

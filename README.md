@@ -1,4 +1,4 @@
-# skills-server
+# serverless-skills
 
 An MCP server in Rust ([rmcp](https://github.com/modelcontextprotocol/rust-sdk)) that serves a
 folder of **Agent Skills** (SEP-2640), deployed to **AWS Lambda** with Terraform.

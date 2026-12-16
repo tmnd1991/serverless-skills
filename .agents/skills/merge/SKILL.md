@@ -1,7 +1,7 @@
 ---
 name: merge
 description: >-
-  Merge the current change into main of the skills-server repository (tmnd1991/serverless-skills) through a squash-merged pull request. Invoke only when the user has explicitly requested merging or landing the change, for example via /merge or Merge Change. Do not invoke for review, preparation, passing checks or skill installation.
+  Merge the current change into main of the serverless-skills repository (tmnd1991/serverless-skills) through a squash-merged pull request. Invoke only when the user has explicitly requested merging or landing the change, for example via /merge or Merge Change. Do not invoke for review, preparation, passing checks or skill installation.
 disable-model-invocation: true
 metadata:
   delta-action: land

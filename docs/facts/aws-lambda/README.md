@@ -1,6 +1,6 @@
 # AWS Lambda
 
-Verified behaviour of AWS Lambda and its Function URL as the host of the skills-server.
+Verified behaviour of AWS Lambda and its Function URL as the host of the serverless-skills.
 
 Belongs here: how the Function URL, the Lambda Web Adapter or the runtime change requests and responses, what the runtime image contains, and who can read the secrets of the function.
 Does not belong here: MCP client behaviour (`../claude-code/`), Entra ID behaviour (`../entra-id/`), deploy steps (`../../documents/operations/deploy.md`).
