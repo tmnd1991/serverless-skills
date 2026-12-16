@@ -1,6 +1,6 @@
 # AGENTS.md
 
-skills-server project guidelines for agents
+serverless-skills project guidelines for agents
 
 ## Project Overview
 **Read the [README.md](README.md)** for a project *business* overview

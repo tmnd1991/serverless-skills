@@ -1,6 +1,6 @@
 # Contributing
 
-How to propose, write and merge changes to the skills-server repository.
+How to propose, write and merge changes to the serverless-skills repository.
 
 Documentation changes follow [docs guidelines](agent-instructions/DOCS_GUIDELINES.md).
 

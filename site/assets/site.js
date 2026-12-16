@@ -1,4 +1,4 @@
-// skills-server website: copy buttons, code colouring, tabs, guide navigation and the
+// serverless-skills website: copy buttons, code colouring, tabs, guide navigation and the
 // .mcp.json builder. No dependencies. Every page works without it, minus these extras.
 (() => {
   "use strict";
