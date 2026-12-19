@@ -2,7 +2,7 @@
   "mcpServers": {
     "skills": {
       "type": "http",
-      "url": "https://gsaif2j5s5dbn667v7vefvgxoe0jksct.lambda-url.eu-west-1.on.aws/mcp?skills=@lab",
+      "url": "https://pdl3bols12.execute-api.eu-west-1.amazonaws.com/v1/mcp?skills=@lab",
       "oauth": {
         "clientId": "18683d22-7672-4546-bd88-0d23de0e8cc7",
         "callbackPort": 33418

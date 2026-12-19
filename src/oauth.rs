@@ -95,6 +95,11 @@ async fn authorization_server(
         "code_challenge_methods_supported": ["S256"],
         "token_endpoint_auth_methods_supported": ["none"],
         "scopes_supported": scopes(&entra.config().scope),
+        // Required by OIDC Discovery: the MCP SDK rejects `/.well-known/openid-configuration`
+        // without them and falls back to `/authorize` at the origin. Entra signs the tokens.
+        "jwks_uri": entra.config().jwks_url,
+        "subject_types_supported": ["public"],
+        "id_token_signing_alg_values_supported": ["RS256"],
     }))
 }
 

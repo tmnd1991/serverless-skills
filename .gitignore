@@ -19,3 +19,4 @@ terraform/*.tfbackend
 terraform/*/*.tfbackend
 
 .tmp-skills/
+.claude/worktrees

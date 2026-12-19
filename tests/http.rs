@@ -928,3 +928,29 @@ async fn advertised_urls_include_the_gateway_base_path() {
         );
     }
 }
+
+#[tokio::test]
+async fn openid_configuration_has_the_fields_oidc_discovery_requires() {
+    let (entra, base) = spawn_both().await;
+    let resp = on_example_test(
+        reqwest::Client::new().get(format!("{base}/.well-known/openid-configuration")),
+    )
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(resp.status(), 200);
+    let body: Value = resp.json().await.unwrap();
+    // The fields the MCP SDK's OpenIdProviderMetadataSchema requires.
+    for field in [
+        "issuer",
+        "authorization_endpoint",
+        "token_endpoint",
+        "jwks_uri",
+        "response_types_supported",
+        "subject_types_supported",
+        "id_token_signing_alg_values_supported",
+    ] {
+        assert!(!body[field].is_null(), "{field}");
+    }
+    assert_eq!(body["jwks_uri"], format!("{}/keys", entra.base));
+}
