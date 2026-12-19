@@ -32,7 +32,7 @@ use crate::{
 /// Shortest accepted signing key.
 const MIN_KEY_BYTES: usize = 32;
 
-/// Largest bundle the server offers. A Lambda Function URL caps a buffered
+/// Largest bundle the server offers. A Lambda proxy response caps a buffered
 /// response at 6 MB, and base64 makes the body a third larger.
 const MAX_BUNDLE_BYTES: u64 = 4_500_000;
 

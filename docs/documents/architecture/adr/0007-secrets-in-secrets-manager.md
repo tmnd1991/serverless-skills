@@ -2,6 +2,7 @@
 
 **Date**: 2026-12-14
 **Status**: accepted
+**Amended**: 2026-12-19 by [ADR-0008](0008-authenticate-mcp-with-an-api-gateway-jwt-authorizer.md) (the bearer token secret is removed; the bundle signing key stays)
 **Deciders**: Antonio Murgia
 
 Issue: [#60](https://github.com/tmnd1991/serverless-skills/issues/60)

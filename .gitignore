@@ -7,7 +7,7 @@ terraform/*.tfstate.*
 terraform/*.tfplan
 terraform/build/
 terraform/terraform.tfvars
-# Per-cloud modules: local state holds the bearer token.
+# Per-cloud modules: local state can hold secrets.
 terraform/*/.terraform/
 terraform/*/*.tfstate
 terraform/*/*.tfstate.*

@@ -307,7 +307,7 @@
     const filterError = $("#b-filter-error");
     const preview = $("[data-preview]");
     const summary = $("[data-summary]");
-    const PLACEHOLDER_URL = "https://<url-id>.lambda-url.<region>.on.aws/mcp";
+    const PLACEHOLDER_URL = "https://<api-id>.execute-api.<region>.amazonaws.com/mcp";
     const PLACEHOLDER_CLIENT = "<client app id>";
     const PORT = 33418;
 
@@ -325,9 +325,7 @@
     }
 
     function render() {
-      const auth = form.elements.auth.value;
       const filter = filterInput.value;
-      root.querySelectorAll("[data-when]").forEach((el) => (el.hidden = el.dataset.when !== auth));
 
       // Filter check and preview
       const sets = parseSets(form.elements.names.value);
@@ -341,27 +339,16 @@
       const url = endpointWithFilter(form.elements.endpoint.value, filterOk ? filter : "");
       const client = form.elements.client.value.trim() || PLACEHOLDER_CLIENT;
       const server = { type: "http", url };
-      if (auth === "entra") {
-        server.oauth = { clientId: client, callbackPort: PORT };
-        server.oauthClientId = client;
-        server.auth = { redirectPort: PORT };
-      } else {
-        server.headers = { Authorization: "Bearer ${SKILLS_MCP_TOKEN}" };
-      }
+      server.oauth = { clientId: client, callbackPort: PORT };
+      server.oauthClientId = client;
+      server.auth = { redirectPort: PORT };
       out.json.textContent = JSON.stringify({ mcpServers: { skills: server } }, null, 2);
       paint(out.json);
 
-      if (auth === "entra") {
-        out.extraLabel.textContent = "Or add it with the Claude Code CLI";
-        out.extra.textContent = `claude mcp add --transport http --client-id ${client} --callback-port ${PORT} skills "${url}"`;
-        out.note.textContent =
-          "Claude Code reads oauth. VS Code GitHub Copilot reads oauthClientId and auth.redirectPort. Keep both, so one file works in both clients. The browser opens for the Entra login on first use.";
-      } else {
-        out.extraLabel.textContent = "Each user sets the token once";
-        out.extra.textContent = 'export SKILLS_MCP_TOKEN=$(aws secretsmanager get-secret-value --secret-id "$(terraform -chdir=terraform output -raw bearer_token_secret)" --query SecretString --output text)';
-        out.note.textContent =
-          "Claude Code expands ${SKILLS_MCP_TOKEN} from the environment when it starts, so you can commit the file without the token.";
-      }
+      out.extraLabel.textContent = "Or add it with the Claude Code CLI";
+      out.extra.textContent = `claude mcp add --transport http --client-id ${client} --callback-port ${PORT} skills "${url}"`;
+      out.note.textContent =
+        "Claude Code reads oauth. VS Code GitHub Copilot reads oauthClientId and auth.redirectPort. Keep both, so one file works in both clients. The browser opens for the Entra login on first use.";
       paint(out.extra);
     }
 

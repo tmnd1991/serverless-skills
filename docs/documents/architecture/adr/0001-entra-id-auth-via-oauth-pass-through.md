@@ -3,6 +3,7 @@
 **Date**: 2026-11-29
 **Status**: accepted
 **Amended**: 2026-12-14 (`/oauth/token` accepts only the login grants and fields)
+**Amended**: 2026-12-19 by [ADR-0008](0008-authenticate-mcp-with-an-api-gateway-jwt-authorizer.md) (API Gateway validates the token, not the app; the static token and the `roles` check go; the pass-through stays)
 **Deciders**: Antonio Murgia
 
 Plan: [backlog/done/2026-11-29-entra-id-auth.md](../../../../backlog/done/2026-11-29-entra-id-auth.md)

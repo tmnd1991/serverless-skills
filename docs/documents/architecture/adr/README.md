@@ -9,3 +9,4 @@
 | [0005](0005-several-skill-archives.md) | Serve several skill archives, each one skill set, with no skill in common | accepted | 2026-12-12 |
 | [0006](0006-discover-skill-archives-by-s3-prefix.md) | Discover skill archives by listing an S3 prefix | accepted | 2026-12-13 |
 | [0007](0007-secrets-in-secrets-manager.md) | Keep secrets in Secrets Manager and load them with a launcher script | accepted | 2026-12-14 |
+| [0008](0008-authenticate-mcp-with-an-api-gateway-jwt-authorizer.md) | Authenticate `/mcp` with an API Gateway HTTP API and its JWT authorizer | accepted | 2026-12-19 |

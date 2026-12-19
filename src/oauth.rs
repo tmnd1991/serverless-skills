@@ -68,11 +68,6 @@ pub(crate) fn routes(entra: Arc<Entra>, allowed_hosts: Arc<AllowedHosts>) -> Rou
         .with_state(entra)
 }
 
-/// Where a `401` on `/mcp` points the client.
-pub(crate) fn resource_metadata_url(base: &BaseUrl) -> String {
-    format!("{base}{RESOURCE_METADATA_PATH}")
-}
-
 async fn protected_resource(
     State(entra): State<Arc<Entra>>,
     Extension(base): Extension<BaseUrl>,

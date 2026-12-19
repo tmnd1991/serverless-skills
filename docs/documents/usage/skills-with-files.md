@@ -16,7 +16,7 @@ for `BUNDLE_URL_TTL_SECS` seconds and for one skill. After that the route answer
 reads `bundle://<name>` again for a new link. The archive keeps the permission bits of the files in the
 skills folder. Re-extracting overwrites files but does not delete files removed from the skill.
 
-A bundle over 4.5 MB (compressed) cannot be downloaded, because a Function URL response is capped
+A bundle over 4.5 MB (compressed) cannot be downloaded, because a Lambda response is capped
 at 6 MB and base64 makes the file a third larger. The server logs `skill bundle too large to
 download` when it loads such a skill. The skill is still served, but its `SKILL.md` gets no link. It
 tells the agent not to download the files, and to read a small one as a `skill://<name>/<path>`

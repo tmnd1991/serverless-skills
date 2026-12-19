@@ -2,7 +2,7 @@
 # workflow (.github/workflows/deploy.yml) get AWS credentials through OIDC.
 #
 # The role updates what the main module already created. It cannot create or
-# delete resources, and it only reads IAM and the skills bucket configuration:
+# delete resources, nor change the API, and it only reads IAM and the skills bucket configuration:
 # with IAM write access, a deploy could give itself any permission.
 
 data "aws_caller_identity" "current" {}
@@ -15,7 +15,7 @@ locals {
   skills_bucket = coalesce(var.skills_bucket, "${var.function_name}-skills-${local.account_id}")
   # Secret names in terraform/main.tf. Secrets Manager ends each ARN with "-" and six random characters.
   secret_arns = [
-    for name in ["bearer-token", "bundle-signing-key"] :
+    for name in ["bundle-signing-key"] :
     "arn:aws:secretsmanager:${var.region}:${local.account_id}:secret:${var.function_name}/${name}-??????"
   ]
   # key of the s3 backend in terraform/versions.tf
@@ -76,7 +76,6 @@ data "aws_iam_policy_document" "deploy" {
       "lambda:List*",
       "lambda:UpdateFunctionCode",
       "lambda:UpdateFunctionConfiguration",
-      "lambda:UpdateFunctionUrlConfig",
       "lambda:PutFunctionConcurrency",
       "lambda:DeleteFunctionConcurrency",
       "lambda:TagResource",
@@ -123,6 +122,28 @@ data "aws_iam_policy_document" "deploy" {
       "logs:UntagResource",
     ]
     resources = [local.log_group_arn, "${local.log_group_arn}:*"]
+  }
+  # What the Terraform refresh reads of the HTTP API and the custom domain. A change to the
+  # API needs admin credentials.
+  statement {
+    sid     = "ApiRead"
+    actions = ["apigateway:GET"]
+    resources = [
+      "arn:aws:apigateway:${var.region}::/apis",
+      "arn:aws:apigateway:${var.region}::/apis/*",
+      "arn:aws:apigateway:${var.region}::/domainnames",
+      "arn:aws:apigateway:${var.region}::/domainnames/*",
+    ]
+  }
+  # Only used when domain_name and route53_zone_id are set.
+  statement {
+    sid = "DnsRead"
+    actions = [
+      "route53:GetHostedZone",
+      "route53:ListResourceRecordSets",
+      "route53:ListTagsForResource",
+    ]
+    resources = ["arn:aws:route53:::hostedzone/*"]
   }
   statement {
     sid = "SkillsBucketRead"

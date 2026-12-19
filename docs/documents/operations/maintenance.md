@@ -12,29 +12,19 @@ refuse a request, and log a warning, in these cases:
 | `X-Forwarded-Proto` is present and is not exactly `http` or `https` (a list such as `https,http` is refused) | `400` |
 | `Host` is not in `MCP_ALLOWED_HOSTS` | `403` |
 
-`scripts/deploy.sh` pins `allowed_hosts` to the Function URL host, which it reads from the Terraform
+`scripts/deploy.sh` pins `allowed_hosts` to the API host, which it reads from the Terraform
 state. The host does not exist before the first apply, so that deploy uses the default `*`. Deploy again
 to pin it. To accept other hosts, for example a custom domain, set the full list in
 `terraform.tfvars`. It overrides the value from the script:
 
 ```hcl
-allowed_hosts = "abc123.lambda-url.eu-west-1.on.aws,skills.example.com"
+allowed_hosts = "abc123.execute-api.eu-west-1.amazonaws.com,skills.example.com"
 ```
 
 A plain `terraform apply`, for example to rotate a secret, does not run the script. Without
 `allowed_hosts` in `terraform.tfvars` it sets `*` again until the next deploy.
 
-If the Function URL is recreated, its host changes and clients get `403`. Run `scripts/deploy.sh` again.
-
-## Rotate the token
-
-```bash
-terraform apply -replace=aws_secretsmanager_secret_version.bearer
-```
-
-Run it from a workstation with admin credentials: the GitHub Actions deploy role cannot write
-secrets. Terraform stores a new token in Secrets Manager. The old token stops working when the apply
-ends, so give the new one to every client (see [Connect a client](../usage/connect-a-client.md)).
+If the API is recreated, its host changes and clients get `403`. Run `scripts/deploy.sh` again.
 
 ## Rotate the bundle signing key
 
@@ -50,8 +40,7 @@ Each skill fetch logs one `skill used` line: a `skills/get` call, or a `resource
 |---|---|
 | `method` | `skills/get` or `resources/read` |
 | `skill`, `uri` | Skill name and `SKILL.md` URI |
-| `auth` | `static` or `entra` |
-| `oid`, `user` | Entra only: the `oid` and `preferred_username` claims. `user` is usually an email, so the log group holds personal data. |
+| `sub`, `oid`, `user` | The `sub`, `oid` and `preferred_username` claims that the API Gateway JWT authorizer verified, read from the request context. `user` is usually an email, so the log group holds personal data. They are empty for a local run with `MCP_AUTH_DISABLED`. |
 
 The log group keeps 90 days (`log_retention_days`), so a ranking looks back that far. The lines hold users' emails; lower the variable if that is too long.
 
@@ -59,6 +48,6 @@ Count fetches per user and skill with CloudWatch Logs Insights on `/aws/lambda/<
 
 ```
 filter fields.message = "skill used"
-| stats count(*) as uses by fields.skill, fields.user, fields.auth
+| stats count(*) as uses by fields.skill, fields.user
 | sort uses desc
 ```

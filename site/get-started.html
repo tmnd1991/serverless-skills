@@ -76,7 +76,7 @@
           <ul class="checklist">
             <li><strong>Nix.</strong> Every script runs in the pinned toolchain of <code>shell.nix</code>. Outside Nix, macOS fails to link the tests (<code>-liconv</code>). <a href="https://nixos.org/download/">Install Nix</a>.</li>
             <li><strong>For the deploy:</strong> an AWS account with credentials for Terraform, the AWS CLI, and an S3 bucket for the Terraform state.</li>
-            <li><strong>Optional:</strong> a Microsoft Entra ID tenant where you can register apps, if users should log in with their work account.</li>
+            <li><strong>For the deploy:</strong> a Microsoft Entra ID tenant where you can register apps. Users log in with their work account, and the gateway accepts no other credential.</li>
           </ul>
         </section>
 
@@ -88,33 +88,28 @@
 cd serverless-skills
 nix-shell</code></pre>
           </div>
-          <p>Start the server with a development token. The bundle signing key must be at least 32 bytes, or the server refuses to start.</p>
+          <p>Start the server without a login. <code>MCP_AUTH_DISABLED</code> turns the login check off, and the server accepts it only when it binds to loopback. The bundle signing key must be at least 32 bytes, or the server refuses to start.</p>
           <div class="code">
             <span class="code__label">Shell 1</span>
-            <pre><code data-lang="sh">export TOKEN=dev-token
-export BUNDLE_SIGNING_KEY=dev-signing-key-0123456789abcdefghij   # at least 32 bytes
-MCP_BEARER_TOKEN=$TOKEN cargo run</code></pre>
+            <pre><code data-lang="sh">export BUNDLE_SIGNING_KEY=dev-signing-key-0123456789abcdefghij   # at least 32 bytes
+MCP_AUTH_DISABLED=1 cargo run</code></pre>
           </div>
           <p>In a second shell, define a helper that sends one MCP request. Protocol <code>2026-07-28</code> needs the <code>MCP-Protocol-Version</code>, <code>Mcp-Method</code> and <code>Mcp-Name</code> headers and the <code>_meta</code> block. Without them, the server answers <code>-32020</code>.</p>
           <div class="code">
             <span class="code__label">Shell 2</span>
-            <pre><code data-lang="sh">export TOKEN=dev-token
-call() { # $1=method  $2=extra params json (may be empty)  $3=Mcp-Name (optional)
+            <pre><code data-lang="sh">call() { # $1=method  $2=extra params json (may be empty)  $3=Mcp-Name (optional)
   curl -s ${URL:-http://localhost:8080/mcp} \
     -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
     -H 'MCP-Protocol-Version: 2026-07-28' -H "Mcp-Method: $1" ${3:+-H "Mcp-Name: $3"} \
-    -H "Authorization: Bearer $TOKEN" \
     -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$1\",\"params\":{$2\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{},\"io.modelcontextprotocol/clientInfo\":{\"name\":\"t\",\"version\":\"1\"}}}}"
 }
 call skills/list
 call resources/read '"uri":"skill://hello/SKILL.md",' skill://hello/SKILL.md</code></pre>
           </div>
           <p class="result"><code>skills/list</code> returns the sample skill <code>hello</code>. <code>resources/read</code> returns its <code>SKILL.md</code>.</p>
-          <p>Check the open health route and the token check:</p>
+          <p>Check the health route:</p>
           <div class="code">
-            <pre><code data-lang="sh">curl -i localhost:8080/healthz   # 200, no token needed
-curl -s -o /dev/null -w '%{http_code}\n' -X POST localhost:8080/mcp \
-  -H 'Authorization: Bearer wrong'   # 401</code></pre>
+            <pre><code data-lang="sh">curl -i localhost:8080/healthz   # 200</code></pre>
           </div>
           <p>Before you change code, run the quality gates: <code>./scripts/check.sh</code> runs fmt, clippy and the tests. <code>./scripts/check-full.sh</code> adds the dependency and Terraform checks.</p>
         </section>
@@ -148,14 +143,14 @@ Write the steps the agent follows here.</code></pre>
 
         <section class="step" id="deploy" aria-labelledby="deploy-title">
           <div class="step__head"><span class="step__num" aria-hidden="true">3</span><h2 id="deploy-title">Deploy to AWS</h2></div>
-          <p>Terraform keeps its state in S3. The bearer token and the signing key are in AWS Secrets Manager, not in the state.</p>
+          <p>Terraform keeps its state in S3. The signing key is in AWS Secrets Manager, not in the state. The deployment needs the Entra apps from <a href="#entra">step 7</a>, so register them first.</p>
           <ol>
             <li>Create a private, versioned S3 bucket for the state, and restrict read access to it. This module does not manage the bucket.</li>
             <li>Copy the two example files, then set the bucket name and the region in them:
               <div class="code">
                 <pre><code data-lang="sh">cd terraform
 cp s3.tfbackend.example s3.tfbackend          # bucket and region of the state
-cp terraform.tfvars.example terraform.tfvars  # region to deploy into
+cp terraform.tfvars.example terraform.tfvars  # region, entra_* values
 terraform init -backend-config=s3.tfbackend
 cd ..</code></pre>
               </div>
@@ -170,73 +165,63 @@ cd ..</code></pre>
           <h3>What Terraform creates</h3>
           <ul>
             <li>The Lambda function: <code>provided.al2023</code>, arm64, 256&nbsp;MB, 10&nbsp;s timeout, with the Lambda Web Adapter layer.</li>
-            <li>An IAM role with <code>AWSLambdaBasicExecutionRole</code> and read access to the two secrets, and a log group with 14-day retention.</li>
-            <li>A Function URL (<code>NONE</code>, <code>BUFFERED</code>) and the two resource-policy statements it needs. Without them, every request gets <code>403</code>.</li>
-            <li>A random 48-character bearer token and a random signing key in AWS Secrets Manager, about $0.80 per month together. The function loads them at cold start.</li>
+            <li>An IAM role with <code>AWSLambdaBasicExecutionRole</code> and read access to the signing key secret, and a log group with 14-day retention.</li>
+            <li>An API Gateway HTTP API on its default <code>execute-api</code> URL, with a JWT authorizer for Entra ID and one route per path. There is no Function URL, and the function accepts calls only from this API. Optionally, a custom domain.</li>
+            <li>A random signing key in AWS Secrets Manager, about $0.40 per month. The function loads it at cold start.</li>
           </ul>
+          <h3>How a request is authorized</h3>
+          <p>API Gateway checks the Entra token before a request for <code>/mcp</code> reaches the Lambda: signature, issuer, audience, expiry and the <code>scp</code> scope. The Lambda has no authentication code on that path. The other routes have no authorizer: the OAuth login, the health check and the signed skill downloads. A path with no route gets <code>404</code> from the gateway.</p>
+<figure class="diagram">
+<svg viewBox="0 0 900 300" role="img" aria-labelledby="dg-path-t dg-path-d" xmlns="http://www.w3.org/2000/svg">
+<title id="dg-path-t">Request path to /mcp</title><desc id="dg-path-d">The client calls API Gateway with an Entra token. The JWT authorizer checks it against Entra signing keys. A valid token reaches the skills-server Lambda, which reads skills from S3 and the signing key from Secrets Manager. A missing, invalid or out-of-scope token gets 401 or 403 and never reaches the Lambda.</desc>
+<defs><marker id="dg-path-head" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-head"/></marker></defs><rect class="dg-box" x="10" y="120" width="130" height="60" rx="10"/><text class="dg-t" x="75.0" y="147.0" text-anchor="middle">MCP client</text><text class="dg-s" x="75.0" y="165.0" text-anchor="middle">Claude Code, Copilot</text><rect class="dg-box dg-box--deep" x="240" y="110" width="170" height="80" rx="10"/><text class="dg-t dg-t--on" x="325.0" y="147.0" text-anchor="middle">API Gateway</text><text class="dg-s dg-s--on" x="325.0" y="165.0" text-anchor="middle">HTTP API, JWT authorizer</text><rect class="dg-box" x="240" y="10" width="170" height="50" rx="10"/><text class="dg-t" x="325.0" y="32.0" text-anchor="middle">Entra ID</text><text class="dg-s" x="325.0" y="50.0" text-anchor="middle">signing keys</text><rect class="dg-box" x="560" y="120" width="140" height="60" rx="10"/><text class="dg-t" x="630.0" y="147.0" text-anchor="middle">Lambda</text><text class="dg-s" x="630.0" y="165.0" text-anchor="middle">skills-server</text><rect class="dg-box" x="770" y="40" width="120" height="50" rx="10"/><text class="dg-t" x="830.0" y="62.0" text-anchor="middle">S3</text><text class="dg-s" x="830.0" y="80.0" text-anchor="middle">skills tarball</text><rect class="dg-box" x="760" y="200" width="136" height="50" rx="10"/><text class="dg-t" x="828.0" y="222.0" text-anchor="middle">Secrets Manager</text><text class="dg-s" x="828.0" y="240.0" text-anchor="middle">bundle signing key</text><line class="dg-line" x1="140" y1="140" x2="238" y2="140" marker-end="url(#dg-path-head)"/><text class="dg-l" x="189" y="132" text-anchor="middle">token</text><line class="dg-line dg-line--dash" x1="238" y1="172" x2="142" y2="172" marker-end="url(#dg-path-head)"/><text class="dg-l" x="189" y="190" text-anchor="middle">401 or 403</text><line class="dg-line dg-line--dash" x1="325" y1="110" x2="325" y2="62" marker-end="url(#dg-path-head)"/><text class="dg-l" x="333" y="90" text-anchor="start">fetch keys</text><line class="dg-line" x1="410" y1="150" x2="558" y2="150" marker-end="url(#dg-path-head)"/><text class="dg-l" x="484" y="142" text-anchor="middle">valid token</text><line class="dg-line" x1="700" y1="135" x2="768" y2="78" marker-end="url(#dg-path-head)"/><line class="dg-line" x1="700" y1="165" x2="758" y2="222" marker-end="url(#dg-path-head)"/><text class="dg-s" x="450" y="285" text-anchor="middle">Open routes, no authorizer: /healthz, /version, /bundle (signed URL), /.well-known, /oauth</text>
+</svg>
+<figcaption>The gateway checks signature, issuer, audience, expiry and scope before the Lambda runs. The Lambda holds no authentication code on <code>/mcp</code>.</figcaption>
+</figure>
+          <p>People log in through the same Lambda. Entra's <em>Assignment required</em> setting decides who may log in: Entra issues no token to a user who is not assigned.</p>
+<figure class="diagram">
+<svg viewBox="0 0 900 350" role="img" aria-labelledby="dg-login-t dg-login-d" xmlns="http://www.w3.org/2000/svg">
+<title id="dg-login-t">Login flow</title><desc id="dg-login-d">The client calls /oauth/authorize on the Lambda and is redirected to Entra. The user logs in with Entra, which refuses unassigned users. Entra returns a code to the client. The client posts the code to /oauth/token on the Lambda, which forwards it to Entra and returns the token. The client then calls /mcp with that token.</desc>
+<defs><marker id="dg-login-head" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-head"/></marker></defs><rect class="dg-box" x="35" y="10" width="150" height="44" rx="10"/><text class="dg-t" x="110.0" y="29.0" text-anchor="middle">MCP client</text><text class="dg-s" x="110.0" y="47.0" text-anchor="middle">browser login</text><line class="dg-life" x1="110" y1="54" x2="110" y2="330"/><rect class="dg-box" x="375" y="10" width="150" height="44" rx="10"/><text class="dg-t" x="450.0" y="29.0" text-anchor="middle">Lambda</text><text class="dg-s" x="450.0" y="47.0" text-anchor="middle">/oauth/* routes</text><line class="dg-life" x1="450" y1="54" x2="450" y2="330"/><rect class="dg-box" x="715" y="10" width="150" height="44" rx="10"/><text class="dg-t" x="790.0" y="29.0" text-anchor="middle">Entra ID</text><text class="dg-s" x="790.0" y="47.0" text-anchor="middle">login, tokens</text><line class="dg-life" x1="790" y1="54" x2="790" y2="330"/><line class="dg-line" x1="116" y1="90" x2="444" y2="90" marker-end="url(#dg-login-head)"/><text class="dg-l" x="280.0" y="82" text-anchor="middle">GET /oauth/authorize</text><line class="dg-line dg-line--dash" x1="444" y1="120" x2="116" y2="120" marker-end="url(#dg-login-head)"/><text class="dg-l" x="280.0" y="112" text-anchor="middle">redirect to Entra</text><line class="dg-line" x1="116" y1="165" x2="784" y2="165" marker-end="url(#dg-login-head)"/><text class="dg-l" x="450.0" y="157" text-anchor="middle">log in in the browser</text><text class="dg-s" x="880" y="182" text-anchor="end">Assignment required: unassigned users are refused</text><line class="dg-line dg-line--dash" x1="784" y1="210" x2="116" y2="210" marker-end="url(#dg-login-head)"/><text class="dg-l" x="450.0" y="202" text-anchor="middle">authorization code</text><line class="dg-line" x1="116" y1="245" x2="444" y2="245" marker-end="url(#dg-login-head)"/><text class="dg-l" x="280.0" y="237" text-anchor="middle">POST /oauth/token</text><line class="dg-line" x1="456" y1="272" x2="784" y2="272" marker-end="url(#dg-login-head)"/><text class="dg-l" x="620.0" y="264" text-anchor="middle">forwards the request</text><line class="dg-line dg-line--dash" x1="784" y1="299" x2="456" y2="299" marker-end="url(#dg-login-head)"/><text class="dg-l" x="620.0" y="291" text-anchor="middle">Entra token</text><line class="dg-line dg-line--dash" x1="444" y1="326" x2="116" y2="326" marker-end="url(#dg-login-head)"/><text class="dg-l" x="280.0" y="318" text-anchor="middle">Entra token</text>
+</svg>
+<figcaption>The Lambda only passes the login on to Entra. The client then sends the token to <code>/mcp</code>, where the gateway checks it.</figcaption>
+</figure>
           <p>Renovate keeps the Lambda Web Adapter layer version current in <code>terraform/variables.tf</code>. Set <code>lwa_layer_version</code> in <code>terraform.tfvars</code> only to pin another version.</p>
         </section>
 
         <section class="step" id="test" aria-labelledby="test-title">
           <div class="step__head"><span class="step__num" aria-hidden="true">4</span><h2 id="test-title">Test the deployment</h2></div>
-          <p>Point the <code>call</code> helper from step 1 at the deployed endpoint:</p>
+          <p>Check the open routes and the gateway check. A call to <code>/mcp</code> without a token gets <code>401</code> from the gateway:</p>
           <div class="code">
             <pre><code data-lang="sh">cd terraform
 export URL=$(terraform output -raw mcp_endpoint)
-export TOKEN=$(aws secretsmanager get-secret-value --secret-id "$(terraform output -raw bearer_token_secret)" --query SecretString --output text)
-call skills/list
-curl -i "$(terraform output -raw function_url)healthz"
-curl "$(terraform output -raw function_url)version"   # git SHA the binary was built from</code></pre>
+curl -i "$(terraform output -raw api_url)/healthz"
+curl "$(terraform output -raw api_url)/version"   # git SHA the binary was built from
+curl -i -X POST "$URL"   # 401</code></pre>
           </div>
-          <p>To use a UI, run <code>npx @modelcontextprotocol/inspector</code>. Choose the <em>Streamable HTTP</em> transport, enter <code>$URL</code>, and add the header <code>Authorization: Bearer $TOKEN</code>.</p>
+          <p>To call <code>/mcp</code>, connect a client and log in with Entra ID (<a href="#connect">step 5</a>). To use a UI, run <code>npx @modelcontextprotocol/inspector</code>, choose the <em>Streamable HTTP</em> transport and enter your <code>mcp_endpoint</code>. The Inspector can start the OAuth login.</p>
           <div class="callout">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>
-            <p>Behind the Function URL, clients receive <code>WWW-Authenticate</code> as <code>x-amzn-Remapped-www-authenticate</code>. Read that header when you debug a <code>401</code> or <code>403</code> with <code>curl</code>.</p>
+            <p>The gateway answers <code>401</code> for a missing, malformed or expired token, and <code>403</code> when the token lacks the scope. It writes these answers itself, so the Lambda is not invoked and its logs show nothing. Clients find the login through <code>/.well-known/oauth-protected-resource</code>.</p>
           </div>
         </section>
 
         <section class="step" id="connect" aria-labelledby="connect-title">
           <div class="step__head"><span class="step__num" aria-hidden="true">5</span><h2 id="connect-title">Connect your agent</h2></div>
-          <p>Put a <code>.mcp.json</code> at the root of the project. Replace the URL with your <code>mcp_endpoint</code>. Or <a href="./#configure">generate the file</a> on the home page.</p>
+          <p>Put a <code>.mcp.json</code> at the root of the project. Replace the URL with your <code>mcp_endpoint</code>. Clients open the browser for the Entra login on first use, and the file holds no token. Or <a href="./#configure">generate the file</a> on the home page.</p>
 
-          <div class="tabs" data-tabs>
-            <div role="tablist" aria-label="Login type">
-              <button type="button" role="tab" id="tab-token" aria-controls="panel-token" aria-selected="true">Bearer token</button>
-              <button type="button" role="tab" id="tab-entra" aria-controls="panel-entra" aria-selected="false" tabindex="-1">Entra ID</button>
-            </div>
-            <div role="tabpanel" id="panel-token" aria-labelledby="tab-token" tabindex="0">
-              <div class="code">
-                <span class="code__label">.mcp.json</span>
-                <pre><code data-lang="json">{
+          <p>Set up the login first (<a href="#entra">step 7</a>). Then add the server with the client app ID and the callback port of its redirect URI:</p>
+          <div class="code">
+            <pre><code data-lang="sh" data-wrap>claude mcp add --transport http --client-id &lt;client app id&gt; --callback-port 33418 skills "$URL"</code></pre>
+          </div>
+          <p>Or commit a <code>.mcp.json</code> without a token header. Claude Code reads <code>oauth</code>. VS Code GitHub Copilot reads <code>oauthClientId</code> and <code>auth.redirectPort</code>, and marks <code>oauth</code> as deprecated. Keep both, so one file works in both clients:</p>
+          <div class="code">
+            <span class="code__label">.mcp.json</span>
+            <pre><code data-lang="json">{
   "mcpServers": {
     "skills": {
       "type": "http",
-      "url": "https://&lt;url-id&gt;.lambda-url.&lt;region&gt;.on.aws/mcp?skills=git-*,aws-*,!aws-legacy",
-      "headers": {
-        "Authorization": "Bearer ${SKILLS_MCP_TOKEN}"
-      }
-    }
-  }
-}</code></pre>
-              </div>
-              <p>Claude Code expands <code>${SKILLS_MCP_TOKEN}</code> from the environment when it starts, so you can commit the file without the token. Each user sets it once:</p>
-              <div class="code">
-                <pre><code data-lang="sh" data-wrap>export SKILLS_MCP_TOKEN=$(aws secretsmanager get-secret-value --secret-id "$(terraform -chdir=terraform output -raw bearer_token_secret)" --query SecretString --output text)</code></pre>
-              </div>
-            </div>
-            <div role="tabpanel" id="panel-entra" aria-labelledby="tab-entra" tabindex="0" hidden>
-              <p>Set up the login first (<a href="#entra">step 7</a>). Then add the server with the client app ID and the callback port of its redirect URI:</p>
-              <div class="code">
-                <pre><code data-lang="sh" data-wrap>claude mcp add --transport http --client-id &lt;client app id&gt; --callback-port 33418 skills "$URL"</code></pre>
-              </div>
-              <p>Or commit a <code>.mcp.json</code> without a token header. Claude Code reads <code>oauth</code>. VS Code GitHub Copilot reads <code>oauthClientId</code> and <code>auth.redirectPort</code>, and marks <code>oauth</code> as deprecated. Keep both, so one file works in both clients:</p>
-              <div class="code">
-                <span class="code__label">.mcp.json</span>
-                <pre><code data-lang="json">{
-  "mcpServers": {
-    "skills": {
-      "type": "http",
-      "url": "https://&lt;url-id&gt;.lambda-url.&lt;region&gt;.on.aws/mcp",
+      "url": "https://&lt;api-id&gt;.execute-api.&lt;region&gt;.amazonaws.com/mcp?skills=git-*,aws-*,!aws-legacy",
       "oauth": {
         "clientId": "&lt;client app id&gt;",
         "callbackPort": 33418
@@ -248,13 +233,11 @@ curl "$(terraform output -raw function_url)version"   # git SHA the binary was b
     }
   }
 }</code></pre>
-              </div>
-              <p>Claude Code opens the browser for the Entra login on first use.</p>
-            </div>
           </div>
+          <p>Claude Code opens the browser for the Entra login on first use.</p>
 
           <h3>Choose skills per project</h3>
-          <p><code>?skills=</code> takes comma-separated tokens, and each one adds: <code>@backend</code> adds a skill set, <code>simplify</code> or <code>git-*</code> adds skills from every skill set. A <code>!</code> token removes, and applies last. Without the parameter, the project sees every skill. Skills not chosen are left out of <code>skills/list</code> and <code>resources/list</code>. An invalid pattern or an unknown skill set returns <code>-32602</code>. The filter is a convenience, not access control: anyone with the token can drop the parameter. <a href="skillsets.html#choose">Try it on the skill sets page</a>.</p>
+          <p><code>?skills=</code> takes comma-separated tokens, and each one adds: <code>@backend</code> adds a skill set, <code>simplify</code> or <code>git-*</code> adds skills from every skill set. A <code>!</code> token removes, and applies last. Without the parameter, the project sees every skill. Skills not chosen are left out of <code>skills/list</code> and <code>resources/list</code>. An invalid pattern or an unknown skill set returns <code>-32602</code>. The filter is a convenience, not access control: anyone who can log in can drop the parameter. <a href="skillsets.html#choose">Try it on the skill sets page</a>.</p>
 
           <h3>Allow skill downloads without a prompt</h3>
           <p>A skill with files makes the agent run a <code>curl</code> and <code>tar</code> command. To skip the permission prompt for every skill, allow both commands once in <code>.claude/settings.json</code>:</p>
@@ -292,7 +275,7 @@ rm -f skills.tar.gz</code></pre>
           <h3>How updates reach the function</h3>
           <ul>
             <li><strong>Cold start:</strong> the function streams the tarball from S3, unpacks it to <code>/tmp/skills</code> and holds the catalog in memory. A tarball not loaded within <code>SKILLS_START_TIMEOUT_SECS</code> counts as not fetched.</li>
-            <li><strong>Warm:</strong> on an authenticated <code>/mcp</code> request, if <code>SKILLS_REFRESH_SECS</code> (60&nbsp;s) have passed since the last check, a background task makes a conditional <code>GetObject</code>. An unchanged tarball costs one <code>304</code>.</li>
+            <li><strong>Warm:</strong> on a <code>/mcp</code> request, if <code>SKILLS_REFRESH_SECS</code> (60&nbsp;s) have passed since the last check, a background task makes a conditional <code>GetObject</code>. An unchanged tarball costs one <code>304</code>.</li>
             <li><strong>Bounded wait:</strong> the request waits up to <code>SKILLS_REFRESH_WAIT_MS</code> (300&nbsp;ms). If the update finishes in time, this request already sees the new skills.</li>
             <li><strong>Failures:</strong> S3 errors, timeouts and bad archives are logged, and the old skills keep serving.</li>
             <li><strong>Size limit:</strong> a tarball that unpacks to more than <code>SKILLS_MAX_MB</code> is refused. The limit is 30% of the function memory: 76&nbsp;MB at 256&nbsp;MB. Raise <code>memory_size</code> if a publish is refused.</li>
@@ -310,16 +293,15 @@ rm -f skills.tar.gz</code></pre>
         </section>
 
         <section class="step" id="entra" aria-labelledby="entra-title">
-          <div class="step__head"><span class="step__num step__num--opt" aria-hidden="true">7</span><h2 id="entra-title">Optional: log in with Entra ID</h2></div>
-          <p>Users then log in from the MCP client, and only users with your app role get in. The static token keeps working. MCP clients cannot log in to Entra directly, so the server advertises itself as the OAuth authorization server and forwards the login to Entra.</p>
+          <div class="step__head"><span class="step__num" aria-hidden="true">7</span><h2 id="entra-title">Log in with Entra ID</h2></div>
+          <p>Users log in from the MCP client with their Entra ID account. API Gateway checks the token on every <code>/mcp</code> call. MCP clients cannot log in to Entra directly, so the server advertises itself as the OAuth authorization server and forwards the login to Entra. Those login routes run in the same Lambda, without an authorizer.</p>
           <h3>Register the apps</h3>
           <p>Create the app registrations by hand. Terraform does not manage them.</p>
           <ol>
-            <li>Register the <strong>API</strong> app, single tenant. Its client ID is <code>ENTRA_CLIENT_ID</code>.</li>
-            <li>In its manifest, set <code>requestedAccessTokenVersion</code> to <code>2</code>. The server accepts only v2 tokens.</li>
-            <li>Under <em>Expose an API</em>, set the App ID URI <code>api://&lt;api client id&gt;</code> and add a scope, for example <code>skills.read</code>. The full scope is <code>ENTRA_SCOPE</code>.</li>
-            <li>Under <em>App roles</em>, add a role for users, for example <code>Skills.Reader</code>. This is <code>ENTRA_REQUIRED_ROLE</code>. The role value must differ from the scope value, ignoring case.</li>
-            <li>In <em>Enterprise applications</em>, open the API app and assign the role to each user or group that may use the skills. Users without the role get <code>403</code>.</li>
+            <li>Register the <strong>API</strong> app, single tenant. Its client ID is <code>entra_client_id</code>, the audience the gateway requires in the token.</li>
+            <li>In its manifest, set <code>requestedAccessTokenVersion</code> to <code>2</code>. The gateway accepts only v2 tokens, from the issuer <code>https://login.microsoftonline.com/&lt;tenant id&gt;/v2.0</code>.</li>
+            <li>Under <em>Expose an API</em>, set the App ID URI <code>api://&lt;api client id&gt;</code> and add a scope, for example <code>skills.read</code>. The full scope is <code>entra_scope</code>. The gateway requires its short name (<code>skills.read</code>) in the <code>scp</code> claim.</li>
+            <li>In <em>Enterprise applications</em>, open the API app, set <em>Assignment required</em> to <em>Yes</em>, and assign each user or group that may use the skills. Terraform does not manage this setting, and it must stay on: a scope is granted by consent, so without it any user of the tenant who consents gets a token. Entra refuses the login of an unassigned user (<code>AADSTS50105</code>).</li>
             <li>Register the <strong>client</strong> app as a public client with the redirect URI <code>http://localhost:33418/callback</code>. Its client ID goes into the MCP client configuration.</li>
             <li>For GitHub Copilot, also add the redirect URI <code>http://127.0.0.1/</code> to the client app. The portal can reject it, so use the Azure CLI. The flag replaces the whole list:
               <div class="code">
@@ -331,15 +313,14 @@ az ad app show --id &lt;client app id&gt; --query publicClient.redirectUris</cod
             </li>
           </ol>
           <h3>Configure the server</h3>
-          <p>Set all four <code>entra_*</code> variables in <code>terraform.tfvars</code>, or none, then apply:</p>
+          <p>Set the three <code>entra_*</code> variables in <code>terraform.tfvars</code>. They have no default. Then apply:</p>
           <div class="code">
             <span class="code__label">terraform/terraform.tfvars</span>
-            <pre><code data-lang="hcl">entra_tenant_id     = "&lt;tenant id&gt;"
-entra_client_id     = "&lt;api client id&gt;"
-entra_required_role = "Skills.Reader"
-entra_scope         = "api://&lt;api client id&gt;/skills.read"</code></pre>
+            <pre><code data-lang="hcl">entra_tenant_id = "&lt;tenant id&gt;"
+entra_client_id = "&lt;api client id&gt;"
+entra_scope     = "api://&lt;api client id&gt;/skills.read"</code></pre>
           </div>
-          <p>Then connect the client with the <a href="#connect">Entra ID tab of step 5</a>.</p>
+          <p>Then connect the client as in <a href="#connect">step 5</a>.</p>
           <div class="callout">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>
             <p>After a failed login, Claude Code can keep the old OAuth endpoints for the same server name. Add the server again under a new name to test metadata changes.</p>
@@ -352,20 +333,21 @@ entra_scope         = "api://&lt;api client id&gt;/skills.read"</code></pre>
           <p><code>.github/workflows/deploy.yml</code> runs <code>./scripts/deploy.sh --no-skills</code> on every push to <code>main</code>, after a reviewer approves. It gets short-lived AWS credentials through OIDC, so GitHub stores no AWS keys. <code>terraform/bootstrap/</code> creates the OIDC provider and the deploy role once. Follow <a href="https://github.com/tmnd1991/serverless-skills/blob/main/docs/documents/operations/deploy-from-github-actions.md">Deploy from GitHub Actions</a> to set it up.</p>
           <h3>Rotate secrets</h3>
           <div class="code">
-            <pre><code data-lang="sh">terraform apply -replace=aws_secretsmanager_secret_version.bearer       # new bearer token
-terraform apply -replace=aws_secretsmanager_secret_version.bundle_key   # new signing key: issued links stop working</code></pre>
+            <pre><code data-lang="sh">terraform apply -replace=aws_secretsmanager_secret_version.bundle_key   # new signing key: issued links stop working</code></pre>
           </div>
           <p>Rotate from a workstation with admin credentials. The GitHub Actions deploy role cannot write secrets.</p>
           <h3>Pin the host allowlist</h3>
-          <p><code>./scripts/deploy.sh</code> pins <code>allowed_hosts</code> to the Function URL host. That host exists only after the first apply, so the first deploy accepts any host: deploy again to pin it. To accept a custom domain too, set the full list in <code>terraform.tfvars</code>:</p>
+          <p><code>./scripts/deploy.sh</code> pins <code>allowed_hosts</code> to the API host. That host exists only after the first apply, so the first deploy accepts any host: deploy again to pin it. To accept a custom domain too, set the full list in <code>terraform.tfvars</code>:</p>
           <div class="code">
-            <pre><code data-lang="hcl" data-wrap>allowed_hosts = "abc123.lambda-url.eu-west-1.on.aws,skills.example.com"</code></pre>
+            <pre><code data-lang="hcl" data-wrap>allowed_hosts = "abc123.execute-api.eu-west-1.amazonaws.com,skills.example.com"</code></pre>
           </div>
+          <h3>Use a custom domain</h3>
+          <p>The default <code>execute-api</code> URL works without any setup. To serve the API from your own domain, set <code>domain_name</code>, <code>certificate_arn</code> and <code>route53_zone_id</code>. To close the default URL, also set <code>disable_default_api_endpoint = true</code>. Throttling is stage-wide: <code>api_rate_limit</code> and <code>api_burst_limit</code>.</p>
           <h3>Count skill use</h3>
-          <p>Each <code>skills/get</code> call and each <code>resources/read</code> of a <code>SKILL.md</code> logs one <code>skill used</code> line. With Entra ID it includes the <code>oid</code> and <code>preferred_username</code> claims, so the log group holds personal data. Query <code>/aws/lambda/&lt;function_name&gt;</code> in CloudWatch Logs Insights:</p>
+          <p>Each <code>skills/get</code> call and each <code>resources/read</code> of a <code>SKILL.md</code> logs one <code>skill used</code> line. It includes the <code>oid</code> and <code>preferred_username</code> claims that the gateway passes on, so the log group holds personal data. Query <code>/aws/lambda/&lt;function_name&gt;</code> in CloudWatch Logs Insights:</p>
           <div class="code">
             <pre><code data-lang="text">filter fields.message = "skill used"
-| stats count(*) as uses by fields.skill, fields.user, fields.auth
+| stats count(*) as uses by fields.skill, fields.user
 | sort uses desc</code></pre>
           </div>
           <h3>Roll back skills</h3>
@@ -375,16 +357,14 @@ terraform apply -replace=aws_secretsmanager_secret_version.bundle_key   # new si
         <section class="step" id="reference" aria-labelledby="reference-title">
           <div class="step__head"><h2 id="reference-title">Reference</h2></div>
           <h3>Environment variables</h3>
-          <p>Terraform sets these on the function, except <code>MCP_BEARER_TOKEN</code> and <code>BUNDLE_SIGNING_KEY</code>. The launcher script <code>lambda/bootstrap</code> loads those two from Secrets Manager. It finds them through <code>MCP_BEARER_TOKEN_SECRET_ARN</code>, <code>MCP_BEARER_TOKEN_SECRET_VERSION</code>, <code>BUNDLE_SIGNING_KEY_SECRET_ARN</code> and <code>BUNDLE_SIGNING_KEY_SECRET_VERSION</code>, which Terraform sets. For a local run, set the variables in the table yourself.</p>
+          <p>Terraform sets these on the function, except <code>BUNDLE_SIGNING_KEY</code>. The launcher script <code>lambda/bootstrap</code> loads it from Secrets Manager. It finds it through <code>BUNDLE_SIGNING_KEY_SECRET_ARN</code> and <code>BUNDLE_SIGNING_KEY_SECRET_VERSION</code>, which Terraform sets. For a local run, set the variables in the table yourself.</p>
           <div class="ref-wrap" role="region" aria-label="Environment variables" tabindex="0">
             <table class="ref">
               <thead><tr><th scope="col">Variable</th><th scope="col">Default</th><th scope="col">Meaning</th></tr></thead>
               <tbody>
-                <tr><td><code>MCP_BEARER_TOKEN</code></td><td>unset</td><td>Static token that <code>/mcp</code> accepts. Set it, the four <code>ENTRA_*</code> variables, or both. With neither, the server refuses to start.</td></tr>
-                <tr><td><code>ENTRA_TENANT_ID</code></td><td>unset</td><td>Entra ID tenant GUID. The server derives the issuer, JWKS, authorize and token URLs from it.</td></tr>
-                <tr><td><code>ENTRA_CLIENT_ID</code></td><td>unset</td><td>Client ID of the API app registration. Tokens must have it as <code>aud</code>.</td></tr>
-                <tr><td><code>ENTRA_REQUIRED_ROLE</code></td><td>unset</td><td>App role that tokens must carry in <code>roles</code>, for example <code>Skills.Reader</code>.</td></tr>
+                <tr><td><code>ENTRA_TENANT_ID</code></td><td>unset</td><td>Entra ID tenant GUID. The server derives the authorize and token URLs of the login routes from it. Set it with <code>ENTRA_SCOPE</code>, or neither: without them, the server mounts no OAuth routes. The gateway, not the server, checks the token.</td></tr>
                 <tr><td><code>ENTRA_SCOPE</code></td><td>unset</td><td>Scope advertised to clients, for example <code>api://&lt;client id&gt;/skills.read</code>. The server also advertises <code>offline_access</code>.</td></tr>
+                <tr><td><code>MCP_AUTH_DISABLED</code></td><td>unset</td><td><code>1</code> or <code>true</code> turns the login check off, for local development. The server starts this way only on loopback with <code>MCP_ALLOWED_HOSTS</code> unset. Without it, the server starts only on Lambda.</td></tr>
                 <tr><td><code>BUNDLE_SIGNING_KEY</code></td><td>required</td><td>HMAC key for the skill download URLs. At least 32 bytes.</td></tr>
                 <tr><td><code>BUNDLE_URL_TTL_SECS</code></td><td><code>300</code></td><td>Seconds a signed download URL stays valid. Must be above 0.</td></tr>
                 <tr><td><code>SKILLS_DIR</code></td><td><code>./skills</code></td><td>Bundled mode: skills root. <code>/var/task/skills</code> on Lambda.</td></tr>
@@ -408,11 +388,11 @@ terraform apply -replace=aws_secretsmanager_secret_version.bundle_key   # new si
             <table class="ref">
               <thead><tr><th scope="col">Route</th><th scope="col">Access</th><th scope="col">Purpose</th></tr></thead>
               <tbody>
-                <tr><td><code>POST /mcp</code></td><td>Bearer token</td><td>MCP: <code>skills/list</code>, <code>skills/get</code>, <code>resources/list</code>, <code>resources/read</code>, <code>resources/directory/read</code>.</td></tr>
+                <tr><td><code>ANY /mcp</code></td><td>Entra token with the scope</td><td>MCP: <code>skills/list</code>, <code>skills/get</code>, <code>resources/list</code>, <code>resources/read</code>, <code>resources/directory/read</code>.</td></tr>
                 <tr><td><code>GET /bundle/{name}</code></td><td>Signed URL</td><td>A skill’s files as <code>tar.gz</code>.</td></tr>
                 <tr><td><code>GET /healthz</code></td><td>Open</td><td>Health check. The Lambda Web Adapter waits for it.</td></tr>
                 <tr><td><code>GET /version</code></td><td>Open</td><td>Git SHA of the build. With <code>Accept: application/json</code>, also the loaded and pending skill sets.</td></tr>
-                <tr><td><code>/.well-known/oauth-*</code>, <code>/oauth/*</code></td><td>Open</td><td>Only with Entra ID: OAuth discovery and the login pass-through.</td></tr>
+                <tr><td><code>/.well-known/oauth-*</code>, <code>/oauth/*</code></td><td>Open</td><td>OAuth discovery and the login pass-through to Entra.</td></tr>
               </tbody>
             </table>
           </div>

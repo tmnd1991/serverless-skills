@@ -1,16 +1,16 @@
-output "function_url" {
-  description = "Base Function URL. The MCP endpoint is <function_url>mcp."
-  value       = aws_lambda_function_url.server.function_url
+output "api_url" {
+  description = "Base URL of the API, without a trailing slash: the custom domain, or the default execute-api URL."
+  value       = local.api_base_url
+}
+
+output "custom_domain_target" {
+  description = "With domain_name: the regional domain name to point a CNAME or alias record at (null otherwise, and unneeded with route53_zone_id)."
+  value       = local.custom_domain ? aws_apigatewayv2_domain_name.custom[0].domain_name_configuration[0].target_domain_name : null
 }
 
 output "mcp_endpoint" {
   description = "Full MCP endpoint URL."
-  value       = "${trimsuffix(aws_lambda_function_url.server.function_url, "/")}/mcp"
-}
-
-output "bearer_token_secret" {
-  description = "Secrets Manager name of the bearer token for the Authorization header. Read the token with: aws secretsmanager get-secret-value --secret-id <name> --query SecretString --output text"
-  value       = aws_secretsmanager_secret.bearer.name
+  value       = "${local.api_base_url}/mcp"
 }
 
 output "function_name" {

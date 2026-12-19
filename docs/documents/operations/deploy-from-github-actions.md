@@ -32,12 +32,16 @@ Set it up before the first run:
 | `AWS_DEPLOY_ROLE_ARN` | `terraform -chdir=terraform/bootstrap output -raw deploy_role_arn` |
 | `TF_STATE_BUCKET`, `TF_STATE_REGION` | Same values as in `terraform/s3.tfbackend` |
 | `SKILLS_BUCKET` | `skills_bucket`; leave unset for the default name |
-| `ENTRA_TENANT_ID`, `ENTRA_CLIENT_ID`, `ENTRA_REQUIRED_ROLE`, `ENTRA_SCOPE` | The `entra_*` Terraform variables |
+| `ENTRA_TENANT_ID`, `ENTRA_CLIENT_ID`, `ENTRA_SCOPE` | The `entra_*` Terraform variables. All three are required. |
 
-`allowed_hosts` needs no variable: the script pins it to the Function URL host from the state
+`allowed_hosts` needs no variable: the script pins it to the API host from the state
 (see [Host allowlist](maintenance.md#host-allowlist)).
 
 The deploy role cannot change IAM, change the skills bucket, or create and delete resources. A
 deploy that needs this fails with `AccessDenied`. Run `./scripts/deploy.sh --no-skills` from your
 workstation instead. The same applies to a secret rotation. The role cannot read
-the bearer token or the bundle signing key: the Terraform refresh needs only their metadata.
+the bundle signing key: the Terraform refresh needs only its metadata.
+
+The first deploy after the move to API Gateway creates the HTTP API, its routes and its authorizer.
+The deploy role updates resources but does not create them, so run that deploy from your
+workstation (see [Upgrade from the Function URL](deploy.md#upgrade-from-the-function-url)).

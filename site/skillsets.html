@@ -277,9 +277,9 @@ aws s3 sync out/ "s3://$S3_BUCKET/skillsets/" --delete --exclude '*' --include '
 
         <section class="step" id="observe" aria-labelledby="observe-title">
           <div class="step__head"><span class="step__num" aria-hidden="true">8</span><h2 id="observe-title">See what is loaded and used</h2></div>
-          <p>Ask <code>/version</code> for JSON to see each archive. It needs no token, and it never shows an archive’s location or an error text. Those are in the logs.</p>
+          <p>Ask <code>/version</code> for JSON to see each archive. It needs no login, and it never shows an archive’s location or an error text. Those are in the logs.</p>
           <div class="code">
-            <pre><code data-lang="sh" data-wrap>curl -H 'Accept: application/json' "$(terraform -chdir=terraform output -raw function_url)version"</code></pre>
+            <pre><code data-lang="sh" data-wrap>curl -H 'Accept: application/json' "$(terraform -chdir=terraform output -raw api_url)/version"</code></pre>
           </div>
           <div class="code">
             <span class="code__label">Example answer</span>

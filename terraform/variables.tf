@@ -147,7 +147,7 @@ variable "timeout" {
 }
 
 variable "reserved_concurrency" {
-  description = "Maximum concurrent Lambda executions. Requests above it get HTTP 429 from the Function URL. The account needs at least this much unreserved concurrency left."
+  description = "Maximum concurrent Lambda executions. Requests above it fail, as the Lambda service throttles them. The account needs at least this much unreserved concurrency left."
   type        = number
   default     = 10
 }
@@ -161,9 +161,10 @@ variable "log_retention_days" {
 variable "allowed_hosts" {
   description = <<-EOT
     Value of MCP_ALLOWED_HOSTS: Host headers /mcp and the OAuth metadata accept,
-    comma-separated. "*" accepts any host (the Function URL hostname is only
-    known after the function exists). scripts/deploy.sh pins it to that host,
-    e.g. "abc123.lambda-url.eu-west-1.on.aws", unless it is set explicitly.
+    comma-separated. "*" accepts any host (the API hostname is only known after
+    the API exists). scripts/deploy.sh pins it to the API host, e.g.
+    "abc123.execute-api.eu-west-1.amazonaws.com", unless it is set explicitly.
+    With domain_name set, set it to that name.
   EOT
   type        = string
   default     = "*"
@@ -171,31 +172,79 @@ variable "allowed_hosts" {
 
 variable "entra_tenant_id" {
   description = <<-EOT
-    Entra ID: tenant GUID. Set all four entra_* variables to accept Entra
-    access tokens on /mcp in addition to the bearer token; leave all null to
-    disable. The app registration is created outside Terraform
-    (docs/documents/operations/entra-id.md).
+    Entra ID: tenant GUID. The API Gateway JWT authorizer accepts only tokens issued
+    by https://login.microsoftonline.com/<tenant>/v2.0. Also used by the login routes.
+    The app registration is created outside Terraform
+    (docs/documents/operations/entra-id.md). Turn on "Assignment required" on its
+    enterprise application: it is the only per-user restriction, because /mcp checks
+    the scope of the token and no longer a role.
+  EOT
+  type        = string
+}
+
+variable "entra_client_id" {
+  description = <<-EOT
+    Entra ID: client ID of the API app registration. The JWT authorizer requires it as
+    the token audience (aud). Turn on "Assignment required" on its enterprise application.
+  EOT
+  type        = string
+}
+
+variable "entra_scope" {
+  description = <<-EOT
+    Entra ID: scope advertised to clients, e.g. "api://<client id>/skills.read". The
+    JWT authorizer requires the last path segment ("skills.read") in the scp claim of
+    the token. Several scopes are separated by spaces, and one of them is enough.
+    openid, profile, email and offline_access are not checked. Turn on
+    "Assignment required" on the enterprise application: a scope alone does not
+    restrict which users may log in.
+  EOT
+  type        = string
+}
+
+variable "domain_name" {
+  description = <<-EOT
+    Custom domain for the API, e.g. "skills.example.com". Null keeps the default
+    execute-api URL. certificate_arn is required with it. Set allowed_hosts to the
+    same name: scripts/deploy.sh pins it from the api_url output.
   EOT
   type        = string
   default     = null
 }
 
-variable "entra_client_id" {
-  description = "Entra ID: client ID of the API app registration (expected token audience)."
+variable "certificate_arn" {
+  description = "ACM certificate ARN for domain_name, issued in var.region (regional endpoint)."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.domain_name == null || var.certificate_arn != null
+    error_message = "domain_name needs certificate_arn."
+  }
+}
+
+variable "route53_zone_id" {
+  description = "Route 53 hosted zone ID of domain_name. Set it to create the DNS record; null leaves the record to you (see the custom_domain_target output)."
   type        = string
   default     = null
 }
 
-variable "entra_required_role" {
-  description = "Entra ID: app role value a user must hold, e.g. \"Skills.Reader\"."
-  type        = string
-  default     = null
+variable "disable_default_api_endpoint" {
+  description = "With domain_name set, turn off the default execute-api endpoint so that only the custom domain reaches the API. Ignored without domain_name."
+  type        = bool
+  default     = true
 }
 
-variable "entra_scope" {
-  description = "Entra ID: scope advertised to clients, e.g. \"api://<client id>/skills.read\"."
-  type        = string
-  default     = null
+variable "api_rate_limit" {
+  description = "API Gateway steady-state requests per second, for all routes together."
+  type        = number
+  default     = 50
+}
+
+variable "api_burst_limit" {
+  description = "API Gateway burst of requests, for all routes together."
+  type        = number
+  default     = 100
 }
 
 variable "bundle_url_ttl_secs" {

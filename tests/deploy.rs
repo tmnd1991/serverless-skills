@@ -3,7 +3,7 @@
 
 use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
 
-const FUNCTION_URL_OUTPUT: &str = "echo -n https://abc.lambda-url.eu-west-1.on.aws/";
+const API_URL_OUTPUT: &str = "echo -n https://abc.execute-api.eu-west-1.amazonaws.com";
 
 /// What the script passed to `terraform apply`.
 struct Apply {
@@ -65,17 +65,17 @@ fn deploy(output: &str, allowed_hosts: Option<&str>) -> Apply {
 }
 
 #[test]
-fn deploy_pins_the_function_url_host() {
-    let apply = deploy(FUNCTION_URL_OUTPUT, None);
+fn deploy_pins_the_api_host() {
+    let apply = deploy(API_URL_OUTPUT, None);
     assert_eq!(
         apply.allowed_hosts.as_deref(),
-        Some("abc.lambda-url.eu-west-1.on.aws")
+        Some("abc.execute-api.eu-west-1.amazonaws.com")
     );
     assert_eq!(apply.args, "-chdir=terraform apply -input=false");
 }
 
 #[test]
-fn first_deploy_without_a_function_url_keeps_the_default() {
+fn first_deploy_without_an_api_url_keeps_the_default() {
     for output in ["true", "exit 1"] {
         let apply = deploy(output, None);
         assert_eq!(apply.allowed_hosts, None, "{output}");
@@ -85,6 +85,6 @@ fn first_deploy_without_a_function_url_keeps_the_default() {
 
 #[test]
 fn explicit_allowed_hosts_win() {
-    let apply = deploy(FUNCTION_URL_OUTPUT, Some("a.example,b.example"));
+    let apply = deploy(API_URL_OUTPUT, Some("a.example,b.example"));
     assert_eq!(apply.allowed_hosts.as_deref(), Some("a.example,b.example"));
 }

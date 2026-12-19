@@ -1,38 +1,11 @@
 # Connect a client
 
-## With the static token
-
-To connect Claude Code (or any client that reads `.mcp.json`) to the server, put this file at
-the root of the project. Replace the URL with `terraform output -raw mcp_endpoint`, and change
-or remove `?skills=` to choose which skills the project sees:
-
-```json
-{
-  "mcpServers": {
-    "skills": {
-      "type": "http",
-      "url": "https://<url-id>.lambda-url.<region>.on.aws/mcp?skills=git-*,aws-*,!aws-legacy",
-      "headers": {
-        "Authorization": "Bearer ${SKILLS_MCP_TOKEN}"
-      }
-    }
-  }
-}
-```
-
-`${SKILLS_MCP_TOKEN}` is expanded from the environment when the client starts, so the file can
-be committed without the token. Each user sets it once:
-
-```bash
-export SKILLS_MCP_TOKEN=$(aws secretsmanager get-secret-value --secret-id "$(terraform -chdir=terraform output -raw bearer_token_secret)" --query SecretString --output text)
-```
-
-This needs `secretsmanager:GetSecretValue` on the secret and access to the Terraform state. Add
-`--region` if your AWS CLI default is not the region of the deployment.
+The server has no static token. Every client logs in through Entra ID, and the API Gateway JWT
+authorizer checks the token. Your administrator must assign you to the enterprise application
+([Entra ID](../operations/entra-id.md)); without that, the login fails. Replace the URL below with
+`terraform output -raw mcp_endpoint`.
 
 ## With Entra ID
-
-Set up the login first: see [Entra ID](../operations/entra-id.md).
 
 Add the server with the client app ID and the callback port of the redirect URI:
 
@@ -40,7 +13,7 @@ Add the server with the client app ID and the callback port of the redirect URI:
 claude mcp add --transport http --client-id <client app id> --callback-port 33418 skills "$URL"
 ```
 
-Or, in `.mcp.json`, without a token header. A `?skills=` filter on the URL still works
+Or, in `.mcp.json`, with no `headers` and no token. A `?skills=` filter on the URL still works
 ([fact](../../facts/claude-code/claude-code-mcp-json-oauth-block-completes-entra-login.md)).
 Claude Code reads `oauth`. VS Code GitHub Copilot also reads `oauth`, but marks it deprecated and
 suggests `oauthClientId` and `auth.redirectPort`
@@ -52,7 +25,7 @@ file works in both clients:
   "mcpServers": {
     "skills": {
       "type": "http",
-      "url": "https://<url-id>.lambda-url.<region>.on.aws/mcp",
+      "url": "https://<api-id>.execute-api.<region>.amazonaws.com/mcp",
       "oauth": {
         "clientId": "<client app id>",
         "callbackPort": 33418
@@ -66,7 +39,8 @@ file works in both clients:
 }
 ```
 
-Claude Code opens the browser for the Entra login on first use. After a failed login attempt,
+Claude Code opens the browser for the Entra login on first use. The gateway answers a call
+without a token with `401`; the client finds the login through `/.well-known/oauth-protected-resource`. After a failed login attempt,
 it can keep the old OAuth endpoints for the same server name. Re-add the server under a new name
 to test metadata changes
 ([fact](../../facts/claude-code/claude-code-caches-oauth-endpoints-per-server-name.md)).

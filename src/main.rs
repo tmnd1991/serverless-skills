@@ -4,9 +4,9 @@ use std::{num::NonZeroU64, path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::Context;
 use skills_server::{
-    AllowedHosts, AppConfig, ArchiveConfig, Auth, BearerToken, BundleConfig, EntraConfig,
-    MAX_ARCHIVES, RefreshConfig, Refresher, S3Prefix, S3Source, SigningKey, SkillSource,
-    build_router, load_catalog, load_catalogs,
+    AllowedHosts, AppConfig, ArchiveConfig, BundleConfig, EntraConfig, MAX_ARCHIVES, RefreshConfig,
+    Refresher, S3Prefix, S3Source, SigningKey, SkillSource, build_router, load_catalog,
+    load_catalogs,
 };
 use tracing_subscriber::EnvFilter;
 
@@ -21,8 +21,12 @@ async fn main() -> anyhow::Result<()> {
         .with_current_span(false)
         .init();
 
-    let auth = auth_from_env(env_nonempty)?;
+    let entra = entra_from_env(env_nonempty)?;
     let allowed_hosts = AllowedHosts::parse(std::env::var("MCP_ALLOWED_HOSTS").ok().as_deref());
+    let listen = Listen::from_env(env_nonempty, &allowed_hosts)?;
+    if listen == Listen::LoopbackUnauthenticated {
+        tracing::warn!("MCP_AUTH_DISABLED is on: /mcp has no authentication");
+    }
     let bundle = bundle_from_env(env_nonempty)?;
 
     // Loaded once, outside the per-request factory: warm invocations reuse it.
@@ -98,7 +102,7 @@ async fn main() -> anyhow::Result<()> {
     let app = build_router(
         skills,
         AppConfig {
-            auth,
+            entra,
             allowed_hosts,
             bundle,
         },
@@ -106,7 +110,7 @@ async fn main() -> anyhow::Result<()> {
     )?;
 
     let port = std::env::var("PORT").unwrap_or_else(|_| "8080".into());
-    let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{port}")).await?;
+    let listener = tokio::net::TcpListener::bind(format!("{}:{port}", listen.address())).await?;
     tracing::info!(addr = %listener.local_addr()?, "listening");
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
@@ -218,28 +222,53 @@ fn parse_list(name: &str, value: &str) -> anyhow::Result<Vec<String>> {
     Ok(entries)
 }
 
-const LOGIN_URL: &str = "https://login.microsoftonline.com";
-const ENTRA_VARS: [&str; 4] = [
-    "ENTRA_TENANT_ID",
-    "ENTRA_CLIENT_ID",
-    "ENTRA_REQUIRED_ROLE",
-    "ENTRA_SCOPE",
-];
+/// Where the server listens, given that it does no authentication itself.
+#[derive(Debug, PartialEq, Eq)]
+enum Listen {
+    /// On Lambda, behind the API Gateway JWT authorizer, through the Web Adapter.
+    Lambda,
+    /// `MCP_AUTH_DISABLED` for local use: loopback only, no authentication at all.
+    LoopbackUnauthenticated,
+}
 
-/// Build [`Auth`] from `MCP_BEARER_TOKEN` and the `ENTRA_*` vars, read via `var`.
-fn auth_from_env(var: impl Fn(&str) -> Option<String>) -> anyhow::Result<Auth> {
-    let token = var("MCP_BEARER_TOKEN").map(BearerToken::new).transpose()?;
-    let entra = entra_from_env(&var)?;
-    match (token, entra) {
-        (Some(token), Some(entra)) => Ok(Auth::Both { token, entra }),
-        (Some(token), None) => Ok(Auth::Static(token)),
-        (None, Some(entra)) => Ok(Auth::Entra(entra)),
-        (None, None) => anyhow::bail!(
-            "no auth configured: set MCP_BEARER_TOKEN, or all of {}",
-            ENTRA_VARS.join(", ")
-        ),
+impl Listen {
+    /// `/mcp` has no authentication of its own, so the server starts only where
+    /// something else guards it: the gateway on Lambda, or loopback with an
+    /// explicit opt-in.
+    fn from_env(
+        var: impl Fn(&str) -> Option<String>,
+        allowed_hosts: &AllowedHosts,
+    ) -> anyhow::Result<Self> {
+        let disabled = var("MCP_AUTH_DISABLED").is_some_and(|v| matches!(v.trim(), "1" | "true"));
+        if disabled {
+            anyhow::ensure!(
+                var("AWS_LAMBDA_FUNCTION_NAME").is_none(),
+                "MCP_AUTH_DISABLED must not be set on Lambda"
+            );
+            anyhow::ensure!(
+                matches!(allowed_hosts, AllowedHosts::Loopback),
+                "MCP_AUTH_DISABLED requires MCP_ALLOWED_HOSTS to be unset (loopback hosts only)"
+            );
+            return Ok(Self::LoopbackUnauthenticated);
+        }
+        anyhow::ensure!(
+            var("AWS_LAMBDA_FUNCTION_NAME").is_some(),
+            "/mcp has no authentication of its own: run behind the API Gateway JWT authorizer, \
+             or set MCP_AUTH_DISABLED=1 to serve on loopback without authentication"
+        );
+        Ok(Self::Lambda)
+    }
+
+    fn address(&self) -> &'static str {
+        match self {
+            Self::Lambda => "0.0.0.0",
+            Self::LoopbackUnauthenticated => "127.0.0.1",
+        }
     }
 }
+
+const LOGIN_URL: &str = "https://login.microsoftonline.com";
+const ENTRA_VARS: [&str; 2] = ["ENTRA_TENANT_ID", "ENTRA_SCOPE"];
 
 /// `None` when no `ENTRA_*` var is set; an error when only some are.
 fn entra_from_env(var: impl Fn(&str) -> Option<String>) -> anyhow::Result<Option<EntraConfig>> {
@@ -247,13 +276,7 @@ fn entra_from_env(var: impl Fn(&str) -> Option<String>) -> anyhow::Result<Option
     if values.iter().all(Option::is_none) {
         return Ok(None);
     }
-    let [
-        Some(tenant),
-        Some(client_id),
-        Some(required_role),
-        Some(scope),
-    ] = values.clone()
-    else {
+    let [Some(tenant), Some(scope)] = values.clone() else {
         let missing: Vec<&str> = ENTRA_VARS
             .iter()
             .zip(&values)
@@ -263,12 +286,8 @@ fn entra_from_env(var: impl Fn(&str) -> Option<String>) -> anyhow::Result<Option
     };
     let tenant = tenant.trim();
     Ok(Some(EntraConfig {
-        issuer: format!("{LOGIN_URL}/{tenant}/v2.0"),
-        jwks_url: format!("{LOGIN_URL}/{tenant}/discovery/v2.0/keys"),
         authorize_url: format!("{LOGIN_URL}/{tenant}/oauth2/v2.0/authorize"),
         token_url: format!("{LOGIN_URL}/{tenant}/oauth2/v2.0/token"),
-        client_id: client_id.trim().into(),
-        required_role: required_role.trim().into(),
         scope: scope.trim().into(),
     }))
 }
@@ -315,50 +334,87 @@ mod tests {
         move |name| vars.get(name).cloned()
     }
 
-    const ENTRA: [(&str, &str); 4] = [
-        ("ENTRA_TENANT_ID", "tid"),
-        ("ENTRA_CLIENT_ID", "cid"),
-        ("ENTRA_REQUIRED_ROLE", "Skills.Reader"),
-        ("ENTRA_SCOPE", "api://cid/skills.read"),
-    ];
+    #[test]
+    fn no_entra_vars_mount_no_oauth_routes() {
+        assert!(entra_from_env(env(&[])).unwrap().is_none());
+    }
 
     #[test]
-    fn no_auth_names_both_options() {
-        let err = auth_from_env(env(&[])).unwrap_err().to_string();
-        assert!(err.contains("MCP_BEARER_TOKEN"), "{err}");
+    fn partial_entra_config_names_the_missing_var() {
+        let err = entra_from_env(env(&[("ENTRA_TENANT_ID", "tid")]))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("ENTRA_SCOPE"), "{err}");
+        assert!(!err.contains("ENTRA_TENANT_ID"), "{err}");
+        let err = entra_from_env(env(&[("ENTRA_SCOPE", "s")]))
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("ENTRA_TENANT_ID"), "{err}");
     }
 
     #[test]
-    fn partial_entra_config_names_the_missing_vars() {
-        let err = auth_from_env(env(&[("ENTRA_TENANT_ID", "tid")]))
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("ENTRA_CLIENT_ID"), "{err}");
-        assert!(!err.contains("ENTRA_TENANT_ID"), "{err}");
-    }
-
-    #[test]
-    fn token_only_is_static() {
-        let auth = auth_from_env(env(&[("MCP_BEARER_TOKEN", "t")])).unwrap();
-        assert!(matches!(auth, Auth::Static(_)));
-    }
-
-    #[test]
     fn entra_urls_are_derived_from_the_tenant() {
-        let Auth::Entra(entra) = auth_from_env(env(&ENTRA)).unwrap() else {
-            panic!("expected Entra only");
-        };
-        assert_eq!(entra.issuer, "https://login.microsoftonline.com/tid/v2.0");
+        let vars = [
+            ("ENTRA_TENANT_ID", "tid"),
+            ("ENTRA_SCOPE", "api://cid/skills.read"),
+        ];
+        let entra = entra_from_env(env(&vars)).unwrap().unwrap();
         assert_eq!(
-            entra.jwks_url,
-            "https://login.microsoftonline.com/tid/discovery/v2.0/keys"
+            entra.authorize_url,
+            "https://login.microsoftonline.com/tid/oauth2/v2.0/authorize"
         );
         assert_eq!(
             entra.token_url,
             "https://login.microsoftonline.com/tid/oauth2/v2.0/token"
         );
-        assert_eq!(entra.client_id, "cid");
+        assert_eq!(entra.scope, "api://cid/skills.read");
+    }
+
+    #[test]
+    fn the_app_refuses_to_start_without_a_guard() {
+        let err = Listen::from_env(env(&[]), &AllowedHosts::Loopback)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("MCP_AUTH_DISABLED"), "{err}");
+    }
+
+    #[test]
+    fn on_lambda_the_app_listens_on_all_interfaces() {
+        let listen = Listen::from_env(
+            env(&[("AWS_LAMBDA_FUNCTION_NAME", "f")]),
+            &AllowedHosts::Any,
+        )
+        .unwrap();
+        assert_eq!(listen, Listen::Lambda);
+        assert_eq!(listen.address(), "0.0.0.0");
+    }
+
+    #[test]
+    fn disabled_auth_binds_loopback_only() {
+        for value in ["1", "true"] {
+            let listen = Listen::from_env(
+                env(&[("MCP_AUTH_DISABLED", value)]),
+                &AllowedHosts::Loopback,
+            )
+            .unwrap();
+            assert_eq!(listen, Listen::LoopbackUnauthenticated);
+            assert_eq!(listen.address(), "127.0.0.1");
+        }
+    }
+
+    #[test]
+    fn disabled_auth_is_refused_off_loopback_and_on_lambda() {
+        let disabled = ("MCP_AUTH_DISABLED", "1");
+        for (vars, hosts) in [
+            (vec![disabled], AllowedHosts::Any),
+            (vec![disabled], AllowedHosts::List(vec!["a.test".into()])),
+            (
+                vec![disabled, ("AWS_LAMBDA_FUNCTION_NAME", "f")],
+                AllowedHosts::Loopback,
+            ),
+        ] {
+            assert!(Listen::from_env(env(&vars), &hosts).is_err(), "{vars:?}");
+        }
     }
 
     const KEY: &str = "0123456789abcdef0123456789abcdef";
@@ -433,16 +489,6 @@ mod tests {
             );
             assert!(err.contains("SKILLS_MAX_MB"), "{max}: {err}");
         }
-    }
-
-    #[test]
-    fn token_and_entra_is_both() {
-        let mut vars = ENTRA.to_vec();
-        vars.push(("MCP_BEARER_TOKEN", "t"));
-        assert!(matches!(
-            auth_from_env(env(&vars)).unwrap(),
-            Auth::Both { .. }
-        ));
     }
 
     fn archives(vars: &[(&str, &str)]) -> anyhow::Result<Archives> {

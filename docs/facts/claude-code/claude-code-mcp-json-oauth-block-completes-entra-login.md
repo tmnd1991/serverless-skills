@@ -18,7 +18,7 @@ and lists the skills:
 }
 ```
 
-- `clientId` is the public client app, not the API app (`ENTRA_CLIENT_ID`).
+- `clientId` is the public client app, not the API app (`entra_client_id`).
 - `callbackPort` matches the client app redirect URI `http://localhost:33418/callback`.
 - The URL carries a `?skills=` query, while the server advertises `resource = <base>/mcp` without
   it. The login still completes.

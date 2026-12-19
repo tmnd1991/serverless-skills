@@ -1,10 +1,9 @@
 #!/bin/bash
-# Lambda entry point: reads the bearer token and the bundle signing key from
-# Secrets Manager, exports them and becomes the server. The server itself knows
+# Lambda entry point: reads the bundle signing key from Secrets Manager,
+# exports it and becomes the server. The server itself knows
 # nothing about Secrets Manager.
 set -euo pipefail
 
-: "${MCP_BEARER_TOKEN_SECRET_ARN:?}" "${MCP_BEARER_TOKEN_SECRET_VERSION:?}"
 : "${BUNDLE_SIGNING_KEY_SECRET_ARN:?}" "${BUNDLE_SIGNING_KEY_SECRET_VERSION:?}"
 ENDPOINT=${AWS_ENDPOINT_URL_SECRETS_MANAGER:-https://secretsmanager.$AWS_REGION.amazonaws.com}
 
@@ -29,14 +28,8 @@ fetch() { # $1=variable to print as NAME=value  $2=secret ARN  $3=version ID
   return 1
 }
 
-# Both at once, through one pipe. No <(...): Lambda has no /dev/fd.
-secrets=$(
-  fetch MCP_BEARER_TOKEN "$MCP_BEARER_TOKEN_SECRET_ARN" "$MCP_BEARER_TOKEN_SECRET_VERSION" &
-  token=$!
-  fetch BUNDLE_SIGNING_KEY "$BUNDLE_SIGNING_KEY_SECRET_ARN" "$BUNDLE_SIGNING_KEY_SECRET_VERSION" &
-  wait "$token" && wait $!
-)
-# Unquoted on purpose: one NAME=value per line, and the values are alphanumeric.
-export $secrets
+# A failure stops the script (set -e) and the server never starts.
+secret=$(fetch BUNDLE_SIGNING_KEY "$BUNDLE_SIGNING_KEY_SECRET_ARN" "$BUNDLE_SIGNING_KEY_SECRET_VERSION")
+export "$secret"
 
 exec "$LAMBDA_TASK_ROOT/skills-server"

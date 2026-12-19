@@ -4,11 +4,9 @@ The server reads its configuration from environment variables.
 
 | Var | Default | Meaning |
 |---|---|---|
-| `MCP_BEARER_TOKEN` | unset | Static token that `/mcp` accepts (`Authorization: Bearer …`). Set it, the four `ENTRA_*` vars, or both. With neither, the server refuses to start and names both options. |
-| `ENTRA_TENANT_ID` | unset | Entra ID tenant GUID. The server derives the issuer, JWKS, authorize and token URLs from it. |
-| `ENTRA_CLIENT_ID` | unset | Client ID (GUID) of the API app registration. Tokens must have it as `aud`. |
-| `ENTRA_REQUIRED_ROLE` | unset | App role value that tokens must carry in `roles`, e.g. `Skills.Reader`. |
+| `ENTRA_TENANT_ID` | unset | Entra ID tenant GUID. The server derives the authorize and token URLs of the login routes from it. It does not validate tokens: the API Gateway JWT authorizer does ([Entra ID](entra-id.md)). |
 | `ENTRA_SCOPE` | unset | Scope advertised to clients, e.g. `api://<client id>/skills.read`. The server also advertises `offline_access`, so clients get a refresh token. |
+| `MCP_AUTH_DISABLED` | unset | `1` or `true` turns off authentication for a local run. `/mcp` then accepts every request. The server starts only on loopback with `MCP_ALLOWED_HOSTS` unset, and refuses to start on Lambda. Without it, the server starts only on Lambda, behind the gateway. See [Local development](local-development.md). |
 | `BUNDLE_SIGNING_KEY` | required | HMAC key for the skill download URLs (see [Skills with files](../usage/skills-with-files.md)). At least 32 bytes. Unset, empty or too short: the server refuses to start and names the variable. |
 | `BUNDLE_URL_TTL_SECS` | `300` | Seconds a signed download URL stays valid. Must be above 0. |
 | `SKILLS_DIR` | `./skills` | Bundled mode: skills root. It is `/var/task/skills` on Lambda. |
@@ -25,19 +23,36 @@ The server reads its configuration from environment variables.
 | `MCP_ALLOWED_HOSTS` | loopback | `Host` header allowlist for `/mcp` and the OAuth metadata. Unset means `localhost`/`127.0.0.1`/`::1`, `*` means any well-formed host, or give a comma-separated list. An entry without a port matches every port. See [Host allowlist](maintenance.md#host-allowlist). |
 | `RUST_LOG` | `info,rmcp=warn` | Log filter. Logs are JSON on stdout. |
 
-Set all four `ENTRA_*` vars or none. With only some set, the server refuses to start and names
-the missing ones.
+Set both `ENTRA_*` vars or none. With only one set, the server refuses to start and names the
+missing one. With none, it mounts no OAuth routes. The Terraform variables `entra_tenant_id` and
+`entra_scope` set them on Lambda, and `entra_client_id` is the audience of the gateway's JWT
+authorizer, so the server does not read it.
 
 ## Secrets on Lambda
 
-On Lambda, the launcher script `lambda/bootstrap` sets `MCP_BEARER_TOKEN` and `BUNDLE_SIGNING_KEY`. It
-reads them from Secrets Manager at cold start, then starts the server. Terraform sets the variables
-that the launcher reads. All four are required. The server does not read them.
+On Lambda, the launcher script `lambda/bootstrap` sets `BUNDLE_SIGNING_KEY`. It reads it from
+Secrets Manager at cold start, then starts the server. Terraform sets the variables that the
+launcher reads. Both are required. The server does not read them.
 
 | Var | Meaning |
 |---|---|
-| `MCP_BEARER_TOKEN_SECRET_ARN`, `MCP_BEARER_TOKEN_SECRET_VERSION` | ARN and version ID of the secret that holds `MCP_BEARER_TOKEN` |
 | `BUNDLE_SIGNING_KEY_SECRET_ARN`, `BUNDLE_SIGNING_KEY_SECRET_VERSION` | ARN and version ID of the secret that holds `BUNDLE_SIGNING_KEY` |
 
 The secrets must be alphanumeric. If a variable is missing, or a secret cannot be read within 2 s, the
 launcher names it in the function log and the cold start fails.
+
+## Terraform variables
+
+The authentication and API variables of the deployment. The other variables are in
+`terraform/variables.tf`.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `entra_tenant_id` | required | Entra tenant GUID. It sets `ENTRA_TENANT_ID` and the issuer `https://login.microsoftonline.com/<tenant>/v2.0` of the JWT authorizer. |
+| `entra_client_id` | required | Client ID of the API app registration. It is the audience (`aud`) that the JWT authorizer requires. |
+| `entra_scope` | required | Full scope, e.g. `api://<client id>/skills.read`. It sets `ENTRA_SCOPE`. Terraform derives the short name (`skills.read`) that `/mcp` requires in the `scp` claim. |
+| `domain_name`, `certificate_arn`, `route53_zone_id` | unset | Optional custom domain. Needs an ACM certificate in the deployment region. With `route53_zone_id` Terraform creates the DNS record. |
+| `disable_default_api_endpoint` | `true` | With `domain_name`, turn off the default `execute-api` URL. |
+| `api_rate_limit`, `api_burst_limit` | `50`, `100` | Requests per second and burst, stage-wide for every route. |
+
+The outputs are `api_url` (base URL, no trailing slash) and `mcp_endpoint` (`<api_url>/mcp`).

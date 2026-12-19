@@ -5,7 +5,7 @@ How to configure, run, deploy and maintain the server.
 | | |
 |---|---|
 | Source | The code of this repository and the former `README.md` |
-| Last update | 2026-12-14 |
+| Last update | 2026-12-19 |
 | Scope | Server maintainers. To write skills or connect clients, see [usage](../usage/README.md). |
 
 | Node | When to read it |
@@ -16,5 +16,5 @@ How to configure, run, deploy and maintain the server.
 | [deploy-from-github-actions.md](deploy-from-github-actions.md) | You set up or debug the deploy workflow and its AWS role |
 | [skills-from-s3.md](skills-from-s3.md) | You change skills without a redeploy, or a tarball is too large |
 | [publish-from-gitlab.md](publish-from-gitlab.md) | A GitLab project publishes skills to the S3 bucket |
-| [entra-id.md](entra-id.md) | You set up the Entra ID login, or debug a `401`, `403` or `503` |
+| [entra-id.md](entra-id.md) | You set up the Entra ID login, or debug a `401` or `403` |
 | [maintenance.md](maintenance.md) | You rotate a secret, pin the allowed hosts or count skill use |

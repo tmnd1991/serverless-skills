@@ -20,12 +20,10 @@ use hmac::{Hmac, KeyInit, Mac};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use skills_server::{
-    AllowedHosts, AppConfig, ArchiveConfig, Auth, BearerToken, BoxFuture, BundleConfig, Catalog,
-    Fetched, RefreshConfig, Refresher, SigningKey, SkillSource, build_router, load_catalog,
-    load_catalogs,
+    AllowedHosts, AppConfig, ArchiveConfig, BoxFuture, BundleConfig, Catalog, Fetched,
+    RefreshConfig, Refresher, SigningKey, SkillSource, build_router, load_catalog, load_catalogs,
 };
 
-const TOKEN: &str = "test-token-123";
 const PROTOCOL: &str = "2026-07-28";
 const KEY: &str = "0123456789abcdef0123456789abcdef";
 
@@ -49,7 +47,7 @@ async fn spawn_allowing(
     let app = build_router(
         skills,
         AppConfig {
-            auth: Auth::Static(BearerToken::new(TOKEN.into()).unwrap()),
+            entra: None,
             allowed_hosts,
             bundle: BundleConfig {
                 key: SigningKey::new(KEY.into()).unwrap(),
@@ -65,7 +63,7 @@ async fn spawn_allowing(
     format!("http://{addr}")
 }
 
-/// A JSON-RPC call with the bearer token, as a client behind a proxy sends it.
+/// A JSON-RPC call as a client behind a proxy sends it.
 async fn call(base: &str, method: &str, uri: &str) -> Value {
     call_at(&format!("{base}/mcp"), method, uri).await
 }
@@ -93,7 +91,6 @@ async fn send(
         .header("Mcp-Name", uri)
         .header("Host", host)
         .header("X-Forwarded-Proto", proto)
-        .bearer_auth(TOKEN)
         .json(&json!({
             "jsonrpc": "2.0", "id": 1, "method": method,
             "params": {

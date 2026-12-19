@@ -1099,3 +1099,30 @@ fieldset.field { border: 0; padding: 0; margin: 0; }
 .step .playground ul { padding-left: 0; }
 .step .playground li { margin-bottom: 0; }
 @media (max-width: 700px) { .sets-section::before { display: none; } }
+
+/* Architecture and flow diagrams (inline SVG, see figure.diagram in the pages) */
+.diagram {
+  margin: 1.5rem 0;
+  padding: 1rem 1.1rem 0.9rem;
+  background: var(--mist);
+  border: 1px solid var(--line);
+  border-radius: var(--r-m);
+  max-width: 100%;
+}
+.diagram svg { display: block; width: 100%; min-width: 640px; height: auto; }
+.diagram { overflow-x: auto; }
+.diagram figcaption { margin-top: 0.7rem; font-size: 0.9rem; color: var(--slate); max-width: 68ch; }
+.dg-box { fill: #fff; stroke: var(--sky-ink); stroke-width: 1.5; }
+.dg-box--deep { fill: var(--deep); stroke: var(--deep); }
+.dg-box--ok { fill: #e3f6ec; stroke: #1c7a4b; }
+.dg-box--bad { fill: #fdebe9; stroke: #b3382c; }
+.dg-t { font: 600 13px/1 var(--font); fill: var(--deep); }
+.dg-s { font: 400 11.5px/1 var(--font); fill: var(--slate); }
+.dg-t--on { fill: var(--deep); }
+.dg-box--deep + .dg-t--on { fill: var(--white); }
+.dg-box--deep + .dg-t--on + .dg-s--on { fill: var(--haze); }
+.dg-l { font: 400 11.5px/1 var(--font); fill: var(--deep); }
+.dg-line { stroke: var(--slate); stroke-width: 1.5; fill: none; }
+.dg-line--dash { stroke-dasharray: 5 4; }
+.dg-life { stroke: var(--line); stroke-width: 1.5; stroke-dasharray: 3 4; }
+.dg-head { fill: var(--slate); }

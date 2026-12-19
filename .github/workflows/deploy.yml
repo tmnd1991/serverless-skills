@@ -30,7 +30,6 @@ jobs:
       TF_VAR_skills_prefix: skills/
       TF_VAR_entra_tenant_id: ${{ vars.ENTRA_TENANT_ID }}
       TF_VAR_entra_client_id: ${{ vars.ENTRA_CLIENT_ID }}
-      TF_VAR_entra_required_role: ${{ vars.ENTRA_REQUIRED_ROLE }}
       TF_VAR_entra_scope: ${{ vars.ENTRA_SCOPE }}
       TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
       TF_STATE_REGION: ${{ vars.TF_STATE_REGION }}

@@ -1,11 +1,16 @@
 //! MCP server that exposes a folder of Agent Skills (SEP-2640) over
-//! Streamable HTTP, protected by a static bearer token, Entra ID, or both.
+//! Streamable HTTP.
+//!
+//! The server does no authentication. On Lambda an API Gateway JWT authorizer
+//! checks every `/mcp` call before it arrives; the app only logs the claims
+//! the gateway passes on. With Entra settings it also serves the OAuth login
+//! routes.
 //!
 //! The crate is split into a library (this file) and a thin binary so that
 //! integration tests can build the exact same router the Lambda runs.
 
-mod auth;
 mod bundle;
+mod caller;
 mod catalog;
 mod entra;
 mod filter;
@@ -19,11 +24,11 @@ mod validate;
 
 use std::{path::Path, sync::Arc};
 
-use crate::auth::Caller;
-pub use crate::auth::{Auth, BearerToken};
 use crate::bundle::Bundles;
 pub use crate::bundle::{BundleConfig, SigningKey};
+use crate::caller::{Caller, record_caller};
 pub use crate::catalog::Catalog;
+use crate::entra::Entra;
 pub use crate::entra::EntraConfig;
 use crate::filter::{RequestFilter, Visible};
 use crate::http::{BaseUrl, require_base_url};
@@ -258,19 +263,16 @@ fn log_use(ctx: &RequestContext<RoleServer>, visible: &Visible, method: &str, sk
         .extensions
         .get::<axum::http::request::Parts>()
         .and_then(|parts| parts.extensions.get::<Caller>());
-    let (auth, user) = match caller {
-        Some(Caller::Static) => ("static", None),
-        Some(Caller::Entra(user)) => ("entra", Some(user)),
-        None => ("unknown", None),
-    };
+    let unknown = Caller::default();
+    let caller = caller.unwrap_or(&unknown);
     tracing::info!(
         method,
         skill = %skill.frontmatter.name,
         skillset = visible.skillset_of(&skill.uri),
         uri = %skill.uri,
-        auth,
-        oid = user.and_then(|u| u.oid.as_deref()),
-        user = user.and_then(|u| u.username.as_deref()),
+        sub = caller.sub.as_deref(),
+        oid = caller.oid.as_deref(),
+        user = caller.username.as_deref(),
         "skill used"
     );
 }
@@ -281,8 +283,8 @@ pub enum AllowedHosts {
     /// rmcp's default: loopback only (`localhost`, `127.0.0.1`, `::1`).
     #[default]
     Loopback,
-    /// Accept any host. Used behind a Lambda Function URL, whose hostname is
-    /// only known after the function exists; the bearer token is the gate.
+    /// Accept any host. Used behind API Gateway, whose hostname is only known
+    /// after the API exists; the gateway's JWT authorizer is the gate.
     Any,
     /// Accept exactly these hosts (optionally `host:port`).
     List(Vec<String>),
@@ -311,8 +313,8 @@ impl AllowedHosts {
 /// Runtime configuration for [`build_router`].
 #[derive(Debug, Clone)]
 pub struct AppConfig {
-    /// How clients authenticate to `/mcp`.
-    pub auth: Auth,
+    /// Entra settings for the OAuth login routes. Without them, none are mounted.
+    pub entra: Option<EntraConfig>,
     /// `Host` header values `/mcp` and the OAuth metadata accept.
     pub allowed_hosts: AllowedHosts,
     /// How `/bundle` URLs are signed. Always on.
@@ -340,10 +342,11 @@ pub fn load_catalogs(dirs: &[std::path::PathBuf]) -> anyhow::Result<Arc<Catalog>
 }
 
 /// Build the axum app: `/healthz`, `/version` and `/bundle/{name}` (open; the
-/// last one needs a signed URL), `/mcp` (authenticated),
-/// and with Entra the OAuth discovery and pass-through routes (open).
+/// last one needs a signed URL), `/mcp` (not authenticated here: the API
+/// Gateway does it before the request arrives), and with Entra settings the
+/// OAuth discovery and pass-through routes (open).
 ///
-/// With a `refresher`, `/mcp` requests that pass auth may refresh the skills.
+/// With a `refresher`, `/mcp` requests may refresh the skills.
 pub fn build_router(
     skills: Arc<Catalog>,
     config: AppConfig,
@@ -351,7 +354,7 @@ pub fn build_router(
 ) -> anyhow::Result<Router> {
     // The config struct is `#[non_exhaustive]`, so set fields on a default.
     let mut transport = StreamableHttpServerConfig::default();
-    // Plain JSON responses: Lambda Function URLs buffer the response.
+    // Plain JSON responses: the Lambda proxy integration buffers the response.
     transport.json_response = true;
     // Stateless only: every Lambda invocation may land on a new instance.
     transport.legacy_session_mode = false;
@@ -375,17 +378,17 @@ pub fn build_router(
 
     let mut protected = Router::new().route_service("/mcp", mcp);
     if let Some(refresher) = refresher {
-        // Added before auth, so it runs after it (the last layer is outermost).
         protected = protected.route_layer(middleware::from_fn_with_state(refresher, refresh));
     }
-    let gate = Arc::new(auth::Gate::new(config.auth)?);
-    let oauth = gate
-        .entra()
-        .cloned()
-        .map(|entra| oauth::routes(entra, allowed_hosts.clone()));
+    let oauth = match config.entra {
+        Some(entra) => Some(oauth::routes(
+            Arc::new(Entra::new(entra)?),
+            allowed_hosts.clone(),
+        )),
+        None => None,
+    };
     let protected = protected
-        .route_layer(middleware::from_fn_with_state(gate, auth::require_auth))
-        // Outside auth, whose `401` needs the URL.
+        .route_layer(middleware::from_fn(record_caller))
         .route_layer(middleware::from_fn_with_state(
             allowed_hosts,
             require_base_url,

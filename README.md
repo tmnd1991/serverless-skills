@@ -7,17 +7,18 @@ folder of **Agent Skills** (SEP-2640), deployed to **AWS Lambda** with Terraform
   `skill://<name>/<path>` resource.
 - The skills are either bundled in the Lambda zip (default) or fetched from S3 and refreshed
   without a redeploy.
-- A static bearer token, an Entra ID access token, or both protect it.
+- An API Gateway JWT authorizer protects `/mcp`: users log in with Entra ID, and the server has no authentication code.
 
 **Website: <https://tmnd1991.github.io/serverless-skills/>**. Start with
 [Get started](https://tmnd1991.github.io/serverless-skills/get-started.html), then read
 [Skill sets](https://tmnd1991.github.io/serverless-skills/skillsets.html).
 
 ```
-Client ──HTTPS──▶ Function URL (auth NONE, BUFFERED)
+Client ──HTTPS──▶ API Gateway HTTP API (JWT authorizer on /mcp)
                     └─▶ LWA extension ──▶ skills-server (axum on :8080)
-                                            ├─ POST /mcp             Bearer token (static or Entra)
+                                            ├─ ANY  /mcp             Entra token, checked by the gateway
                                             ├─ GET  /bundle/{name}   signed URL
+                                            ├─ /.well-known/*, /oauth/*   Entra login, open
                                             └─ GET  /healthz, /version   open
 ```
 
@@ -28,7 +29,7 @@ Prerequisites: [Nix](https://nixos.org/download/).
 ```bash
 nix-shell
 export BUNDLE_SIGNING_KEY=dev-signing-key-0123456789abcdefghij   # at least 32 bytes
-MCP_BEARER_TOKEN=dev-token cargo run                             # http://localhost:8080/mcp
+MCP_AUTH_DISABLED=1 cargo run                                    # http://localhost:8080/mcp, no authentication
 ```
 
 Next: [call the local server](docs/documents/operations/local-development.md),

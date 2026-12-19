@@ -109,7 +109,7 @@
             <h3>Know what gets used</h3>
             <p>Every time an agent loads a skill, the server logs it. You see which skills earn their keep, and which ones nobody opens.</p>
             <ul>
-              <li>Usage per skill, per skill set and, with company login, per person.</li>
+              <li>Usage per skill, per skill set and per person.</li>
               <li>Retire unused skills. Invest in the ones people rely on.</li>
               <li>Show what your skills programme is worth, with numbers.</li>
             </ul>
@@ -208,11 +208,11 @@
             <h3 id="aud-sec">Security and IT</h3>
             <dl>
               <dt>Company login</dt>
-              <dd>People sign in with their Microsoft Entra ID account. Only members of your app role get in. Remove someone from the group, and they lose access when their current sign-in expires.</dd>
+              <dd>People sign in with their Microsoft Entra ID account. Only users you assign in Entra ID get in, and API Gateway checks every token before the server runs. Remove someone, and they lose access when their current sign-in expires.</dd>
               <dt>Stays in your AWS account</dt>
               <dd>No third-party service. The skills, the logs and the access rules stay with you.</dd>
               <dt>A record of use</dt>
-              <dd>With company login, the logs show who loaded which skill, and when.</dd>
+              <dd>The logs show who loaded which skill, and when.</dd>
             </dl>
           </section>
           <section class="audience" aria-labelledby="aud-dev">
@@ -269,26 +269,18 @@
       <div class="wrap">
         <div class="section__head">
           <h2 id="configure-title">Connect a project in one file</h2>
-          <p class="lead">Fill in your endpoint and choose how users log in. Save the result as <code>.mcp.json</code> at the root of your project.</p>
+          <p class="lead">Fill in your endpoint and client app ID. Users log in with Entra ID in the browser. Save the result as <code>.mcp.json</code> at the root of your project.</p>
         </div>
 
         <div class="builder" data-builder>
           <form class="form" autocomplete="off" novalidate>
             <div class="field">
               <label for="b-endpoint">MCP endpoint</label>
-              <input id="b-endpoint" name="endpoint" type="url" inputmode="url" spellcheck="false" placeholder="https://abc123.lambda-url.eu-west-1.on.aws/mcp…" aria-describedby="b-endpoint-hint">
+              <input id="b-endpoint" name="endpoint" type="url" inputmode="url" spellcheck="false" placeholder="https://abc123.execute-api.eu-west-1.amazonaws.com/mcp…" aria-describedby="b-endpoint-hint">
               <p class="hint" id="b-endpoint-hint">Run <code>terraform -chdir=terraform output -raw mcp_endpoint</code> to get it.</p>
             </div>
 
-            <fieldset class="field">
-              <legend>How users log in</legend>
-              <div class="seg">
-                <label><input type="radio" name="auth" value="token" checked><span>Bearer token</span></label>
-                <label><input type="radio" name="auth" value="entra"><span>Entra ID</span></label>
-              </div>
-            </fieldset>
-
-            <div class="field" data-when="entra" hidden>
+                        <div class="field">
               <label for="b-client">Client app ID</label>
               <input id="b-client" name="client" type="text" spellcheck="false" placeholder="00000000-0000-0000-0000-000000000000…" aria-describedby="b-client-hint">
               <p class="hint" id="b-client-hint">The public client app registration, not the API app. Its redirect URI is <code>http://localhost:33418/callback</code>.</p>
@@ -340,7 +332,7 @@ lab: simplify, glab</textarea>
           <li><strong>Up to 16 skill sets from S3.</strong> One server loads at most 16 skill set archives.</li>
           <li><strong>Instant updates need the S3 setup.</strong> If skills are packed into the function, a change needs a redeploy.</li>
           <li><strong>Runs on AWS.</strong> You need an AWS account and Terraform to deploy it.</li>
-          <li><strong>One Entra ID tenant.</strong> Company login works with a single Microsoft Entra ID tenant.</li>
+          <li><strong>One Entra ID tenant.</strong> Login works with a single Microsoft Entra ID tenant, and every deployment needs one.</li>
         </ul>
       </div>
     </section>

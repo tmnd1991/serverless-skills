@@ -10,18 +10,18 @@ if [[ ${1:-} == --no-skills ]]; then BUILD_FLAG=--no-skills; shift; fi
 [[ -z $(git status --porcelain) ]] || echo "warning: uncommitted changes, deploying a -dirty build" >&2
 
 ./scripts/build.sh $BUILD_FLAG
-# Pin allowed_hosts to the Function URL host. Terraform cannot do it: the function
-# would depend on its own URL. The first apply has no URL yet and keeps the default.
+# Pin allowed_hosts to the API host. Terraform cannot do it: the function would depend
+# on the API, which depends on the function. The first apply has no API yet and keeps the default.
 # allowed_hosts in terraform.tfvars or -var overrides this value.
 if [[ -z ${TF_VAR_allowed_hosts:-} ]]; then
-  url=$(terraform -chdir=terraform output -raw function_url || true)
-  if [[ $url =~ ^https://([A-Za-z0-9.-]+)/$ ]]; then
+  url=$(terraform -chdir=terraform output -raw api_url || true)
+  if [[ $url =~ ^https://([A-Za-z0-9.-]+)/?$ ]]; then
     export TF_VAR_allowed_hosts=${BASH_REMATCH[1]}
     echo "allowed_hosts default: $TF_VAR_allowed_hosts"
   else
-    echo "warning: no Function URL in the state, allowed_hosts not pinned: deploy again to pin it" >&2
+    echo "warning: no API URL in the state, allowed_hosts not pinned: deploy again to pin it" >&2
   fi
 fi
 terraform -chdir=terraform apply "$@"
 
-echo "live version: $(curl -fsS "$(terraform -chdir=terraform output -raw function_url)version")"
+echo "live version: $(curl -fsS "$(terraform -chdir=terraform output -raw api_url)/version")"

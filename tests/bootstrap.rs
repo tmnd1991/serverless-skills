@@ -19,14 +19,12 @@ use axum::{
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-const TOKEN_ARN: &str = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:token-AbCdEf";
 const KEY_ARN: &str = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:key-GhIjKl";
-const TOKEN: &str = "fetchedToken123";
 const KEY: &str = "fetchedKey0123456789abcdefghijklmnop";
 const SECRET_ACCESS_KEY: &str = "fake/secret+access=key";
 const SESSION_TOKEN: &str = "fake/session+token==";
 
-/// How the fake answers a request for the signing key. The token always works.
+/// How the fake answers a request for the signing key.
 #[derive(Clone, Copy)]
 enum KeyAnswer {
     Value(&'static str),
@@ -58,7 +56,6 @@ async fn get_secret_value(
         .unwrap()
         .push(Request { headers, body });
     let value = match fake.key {
-        _ if arn == TOKEN_ARN => TOKEN,
         KeyAnswer::Value(value) => value,
         KeyAnswer::Denied => {
             let error = json!({"__type": "AccessDeniedException", "Message": SESSION_TOKEN});
@@ -96,7 +93,7 @@ impl Run {
 
     fn assert_no_leak(&self) {
         let stdout = String::from_utf8(self.output.stdout.clone()).unwrap();
-        for secret in [TOKEN, KEY, SECRET_ACCESS_KEY, SESSION_TOKEN] {
+        for secret in [KEY, SECRET_ACCESS_KEY, SESSION_TOKEN] {
             assert!(!stdout.contains(secret), "{stdout}");
             assert!(!self.stderr().contains(secret), "{}", self.stderr());
         }
@@ -137,8 +134,6 @@ async fn run(key: KeyAnswer, unset: Option<&'static str>) -> Run {
         .env("AWS_SECRET_ACCESS_KEY", SECRET_ACCESS_KEY)
         .env("AWS_SESSION_TOKEN", SESSION_TOKEN)
         .env("AWS_ENDPOINT_URL_SECRETS_MANAGER", endpoint)
-        .env("MCP_BEARER_TOKEN_SECRET_ARN", TOKEN_ARN)
-        .env("MCP_BEARER_TOKEN_SECRET_VERSION", "token-v1")
         .env("BUNDLE_SIGNING_KEY_SECRET_ARN", KEY_ARN)
         .env("BUNDLE_SIGNING_KEY_SECRET_VERSION", "key-v1");
     if let Some(name) = unset {
@@ -162,25 +157,21 @@ async fn run(key: KeyAnswer, unset: Option<&'static str>) -> Run {
 }
 
 #[tokio::test]
-async fn server_gets_both_secrets_at_the_configured_versions() {
+async fn server_gets_the_signing_key_at_the_configured_versions() {
     let run = run(KeyAnswer::Value(KEY), None).await;
     assert!(run.output.status.success(), "{}", run.stderr());
     let env = run.server_env.as_deref().unwrap();
     let has = |line: String| env.lines().any(|l| l == line);
-    assert!(has(format!("MCP_BEARER_TOKEN={TOKEN}")));
     assert!(has(format!("BUNDLE_SIGNING_KEY={KEY}")));
     // The server replaced the script, so it gets the signals Lambda sends.
     assert!(has(format!("STUB_PID={}", run.pid)));
 
-    let mut bodies: Vec<Value> = run.requests.iter().map(|r| r.body.clone()).collect();
-    bodies.sort_by_key(|b| b["VersionId"].to_string());
+    let bodies: Vec<Value> = run.requests.iter().map(|r| r.body.clone()).collect();
     assert_eq!(
         bodies,
-        [
-            json!({"SecretId": KEY_ARN, "VersionId": "key-v1"}),
-            json!({"SecretId": TOKEN_ARN, "VersionId": "token-v1"}),
-        ]
+        [json!({"SecretId": KEY_ARN, "VersionId": "key-v1"})]
     );
+    assert!(!env.contains("MCP_BEARER_TOKEN"));
     for request in &run.requests {
         let header = |name| request.headers[name].to_str().unwrap();
         assert_eq!(header("x-amz-target"), "secretsmanager.GetSecretValue");
@@ -219,8 +210,6 @@ async fn secret_that_never_answers_does_not_hang_the_start() {
 #[tokio::test]
 async fn missing_variable_stops_the_start_and_is_named() {
     for name in [
-        "MCP_BEARER_TOKEN_SECRET_ARN",
-        "MCP_BEARER_TOKEN_SECRET_VERSION",
         "BUNDLE_SIGNING_KEY_SECRET_ARN",
         "BUNDLE_SIGNING_KEY_SECRET_VERSION",
     ] {

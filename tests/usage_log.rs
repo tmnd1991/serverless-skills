@@ -9,22 +9,13 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use axum::{Router, routing::get};
-use jsonwebtoken::{Algorithm, EncodingKey, Header, encode, get_current_timestamp as now};
 use serde_json::{Value, json};
 use skills_server::{
-    AllowedHosts, AppConfig, Auth, BearerToken, BundleConfig, EntraConfig, SigningKey,
-    build_router, load_catalog,
+    AllowedHosts, AppConfig, BundleConfig, SigningKey, build_router, load_catalog,
 };
 use tracing_subscriber::fmt::MakeWriter;
 
-const TOKEN: &str = "test-token-123";
 const PROTOCOL: &str = "2026-07-28";
-const KEY1_PEM: &[u8] = include_bytes!("fixtures/entra/key1.pem");
-const KEY1_JWK: &str = include_str!("fixtures/entra/key1.jwk.json");
-const ISSUER: &str = "https://login.test/tid/v2.0";
-const CLIENT_ID: &str = "api-client";
-const ROLE: &str = "Skills.Reader";
 
 /// Captures the JSON log lines written while the test runs.
 #[derive(Clone, Default)]
@@ -62,65 +53,37 @@ impl Logs {
     }
 }
 
-async fn serve(app: Router) -> String {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    format!("http://{addr}")
-}
-
-/// A server accepting the static token and Entra tokens signed with key1.
+/// A server with no authentication, as it runs behind the API Gateway.
 async fn spawn_server() -> String {
-    let jwks: Value = serde_json::from_str(KEY1_JWK).unwrap();
-    let entra = serve(Router::new().route(
-        "/keys",
-        get(move || async move { axum::Json(json!({ "keys": [jwks] })) }),
-    ))
-    .await;
-    let auth = Auth::Both {
-        token: BearerToken::new(TOKEN.into()).unwrap(),
-        entra: EntraConfig {
-            issuer: ISSUER.into(),
-            jwks_url: format!("{entra}/keys"),
-            authorize_url: String::new(),
-            token_url: String::new(),
-            client_id: CLIENT_ID.into(),
-            required_role: ROLE.into(),
-            scope: String::new(),
-        },
-    };
     let skills = Path::new(env!("CARGO_MANIFEST_DIR")).join("skills");
     let config = AppConfig {
-        auth,
+        entra: None,
         allowed_hosts: AllowedHosts::Loopback,
         bundle: BundleConfig {
             key: SigningKey::new("k".repeat(32)).unwrap(),
             ttl_secs: NonZeroU64::new(300).unwrap(),
         },
     };
-    serve(build_router(load_catalog(&skills).unwrap(), config, None).unwrap()).await
+    let app = build_router(load_catalog(&skills).unwrap(), config, None).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("http://{addr}")
 }
 
-fn entra_token() -> String {
-    let claims = json!({
-        "iss": ISSUER,
-        "aud": CLIENT_ID,
-        "exp": now() + 3600,
-        "roles": [ROLE],
+/// The request context Lambda Web Adapter sends for an HTTP API request whose
+/// JWT the gateway accepted.
+fn gateway_context() -> String {
+    json!({"authorizer": {"jwt": {"claims": {
+        "sub": "sub-1",
         "oid": "oid-1",
         "preferred_username": "ada@example.test",
-    });
-    let mut header = Header::new(Algorithm::RS256);
-    header.kid = Some("key1".into());
-    encode(
-        &header,
-        &claims,
-        &EncodingKey::from_rsa_pem(KEY1_PEM).unwrap(),
-    )
-    .unwrap()
+        "scp": "skills.read",
+    }}}})
+    .to_string()
 }
 
-async fn call(base: &str, method: &str, params: Value, token: &str) -> Value {
+async fn call(base: &str, method: &str, params: Value, context: Option<&str>) -> Value {
     let mut body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
     body["params"]["_meta"] = json!({
         "io.modelcontextprotocol/protocolVersion": PROTOCOL,
@@ -132,8 +95,10 @@ async fn call(base: &str, method: &str, params: Value, token: &str) -> Value {
         .header("Accept", "application/json, text/event-stream")
         .header("MCP-Protocol-Version", PROTOCOL)
         .header("Mcp-Method", method)
-        .bearer_auth(token)
         .json(&body);
+    if let Some(context) = context {
+        req = req.header("x-amzn-request-context", context);
+    }
     if let Some(uri) = params["uri"].as_str() {
         req = req.header("Mcp-Name", uri);
     }
@@ -145,7 +110,7 @@ async fn call(base: &str, method: &str, params: Value, token: &str) -> Value {
 }
 
 #[tokio::test]
-async fn skill_fetches_are_logged_with_the_caller() {
+async fn skill_fetches_are_logged_with_the_gateway_claims() {
     let logs = Logs::default();
     let subscriber = tracing_subscriber::fmt()
         .json()
@@ -153,23 +118,32 @@ async fn skill_fetches_are_logged_with_the_caller() {
         .finish();
     let _guard = tracing::subscriber::set_default(subscriber);
     let base = spawn_server().await;
-    let entra = entra_token();
+    let context = gateway_context();
     let skill = "skill://hello/SKILL.md";
 
-    call(&base, "skills/get", json!({ "uri": skill }), TOKEN).await;
-    call(&base, "resources/read", json!({ "uri": skill }), &entra).await;
+    call(&base, "skills/get", json!({ "uri": skill }), Some(&context)).await;
+    call(&base, "resources/read", json!({ "uri": skill }), None).await;
+    call(
+        &base,
+        "resources/read",
+        json!({ "uri": skill }),
+        Some("not json"),
+    )
+    .await;
     // Listing skills or reading a skill's other files is not a use.
-    call(&base, "skills/list", json!({}), TOKEN).await;
+    call(&base, "skills/list", json!({}), Some(&context)).await;
     let other = json!({ "uri": "skill://hello/examples.md" });
-    call(&base, "resources/read", other, TOKEN).await;
+    call(&base, "resources/read", other, Some(&context)).await;
 
+    let unknown =
+        |method| json!({"message": "skill used", "method": method, "skill": "hello", "uri": skill});
     assert_eq!(
         logs.skill_used(),
         [
             json!({"message": "skill used", "method": "skills/get", "skill": "hello",
-                   "uri": skill, "auth": "static"}),
-            json!({"message": "skill used", "method": "resources/read", "skill": "hello",
-                   "uri": skill, "auth": "entra", "oid": "oid-1", "user": "ada@example.test"}),
+                   "uri": skill, "sub": "sub-1", "oid": "oid-1", "user": "ada@example.test"}),
+            unknown("resources/read"),
+            unknown("resources/read"),
         ]
     );
 }
