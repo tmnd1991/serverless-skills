@@ -1,5 +1,28 @@
 # Skills with files
 
+Authentication happens once, on `/mcp`. The download link carries its own signature, so the
+gateway lets `/bundle` through without a token:
+
+```mermaid
+sequenceDiagram
+    participant A as Agent
+    participant G as API Gateway
+    participant Z as Authorizer
+    participant S as Server
+    A->>G: read skill://name/SKILL.md (Bearer token)
+    G->>Z: check the token (cached)
+    Z-->>G: allow
+    G->>S: /mcp request
+    S-->>A: SKILL.md + "read bundle://name"
+    A->>G: read bundle://name
+    G->>S: /mcp request (authorized again)
+    S-->>A: curl + tar command with a signed URL
+    A->>G: GET /bundle/name?exp=&sig= (no token)
+    G->>S: open route, no authorizer
+    S->>S: check HMAC and exp
+    S-->>A: tar.gz of the skill's files
+```
+
 A skill can ship scripts and other files next to `SKILL.md`. MCP clients do not write resources
 to disk, so the server hands the agent a download link:
 

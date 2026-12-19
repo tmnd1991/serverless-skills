@@ -224,9 +224,10 @@ resource "aws_lambda_function" "server" {
       BUNDLE_SIGNING_KEY_SECRET_ARN     = aws_secretsmanager_secret.bundle_key.arn
       BUNDLE_SIGNING_KEY_SECRET_VERSION = aws_secretsmanager_secret_version.bundle_key.version_id
       BUNDLE_URL_TTL_SECS               = tostring(var.bundle_url_ttl_secs)
-      MCP_ALLOWED_HOSTS                 = var.allowed_hosts
-      # The API Gateway stage is part of every URL on the default execute-api host.
-      MCP_BASE_PATH = "/${var.api_stage_name}"
+      MCP_ALLOWED_HOSTS                 = local.custom_domain ? var.domain_name : var.allowed_hosts
+      # The API Gateway stage is part of every URL on the default execute-api host; empty behind
+      # a custom domain.
+      MCP_BASE_PATH = local.api_base_path
       RUST_LOG      = var.log_level
     })
   }

@@ -2,12 +2,15 @@
 # A REST API in front of the server Lambda. /mcp goes through a Lambda authorizer
 # (static bearer token or Entra ID token with the required role); the other routes,
 # the OAuth login included, are open. The Function URL is gone: the only way in is
-# this API, whose default execute-api URL carries the stage name as a path prefix
-# (MCP_BASE_PATH tells the server).
+# this API. On its default execute-api URL the stage name is a path prefix of every URL
+# (MCP_BASE_PATH tells the server). With domain_name set, a custom domain maps the stage
+# to the root: no prefix, and the default endpoint can be switched off.
 
 locals {
-  api_host     = "${aws_api_gateway_rest_api.mcp.id}.execute-api.${var.region}.amazonaws.com"
-  api_base_url = "https://${local.api_host}/${var.api_stage_name}"
+  custom_domain = var.domain_name != null
+  api_host      = local.custom_domain ? var.domain_name : "${aws_api_gateway_rest_api.mcp.id}.execute-api.${var.region}.amazonaws.com"
+  api_base_path = local.custom_domain ? "" : "/${var.api_stage_name}"
+  api_base_url  = "https://${local.api_host}${local.api_base_path}"
 }
 
 resource "aws_api_gateway_rest_api" "mcp" {
@@ -17,6 +20,8 @@ resource "aws_api_gateway_rest_api" "mcp" {
   # gateway decodes the answer only for a listed media type, and encodes request bodies in
   # the same way for the adapter, which decodes them.
   binary_media_types = ["*/*"]
+  # Behind a custom domain, only that domain reaches the API.
+  disable_execute_api_endpoint = local.custom_domain && var.disable_default_api_endpoint
 
   endpoint_configuration {
     types = ["REGIONAL"]
@@ -143,6 +148,41 @@ resource "aws_api_gateway_method_settings" "all" {
   settings {
     throttling_rate_limit  = var.api_rate_limit
     throttling_burst_limit = var.api_burst_limit
+  }
+}
+
+# --- Custom domain (optional) --------------------------------------------------------
+# Regional domain with an ACM certificate from this region. The DNS record is created only
+# with route53_zone_id; otherwise point a CNAME or alias at the custom_domain_target output.
+
+resource "aws_api_gateway_domain_name" "custom" {
+  count                    = local.custom_domain ? 1 : 0
+  domain_name              = var.domain_name
+  regional_certificate_arn = var.certificate_arn
+  security_policy          = "TLS_1_2"
+
+  endpoint_configuration {
+    types = ["REGIONAL"]
+  }
+}
+
+resource "aws_api_gateway_base_path_mapping" "custom" {
+  count       = local.custom_domain ? 1 : 0
+  api_id      = aws_api_gateway_rest_api.mcp.id
+  stage_name  = aws_api_gateway_stage.mcp.stage_name
+  domain_name = aws_api_gateway_domain_name.custom[0].domain_name
+}
+
+resource "aws_route53_record" "custom" {
+  count   = local.custom_domain && var.route53_zone_id != null ? 1 : 0
+  zone_id = var.route53_zone_id
+  name    = var.domain_name
+  type    = "A"
+
+  alias {
+    name                   = aws_api_gateway_domain_name.custom[0].regional_domain_name
+    zone_id                = aws_api_gateway_domain_name.custom[0].regional_zone_id
+    evaluate_target_health = false
   }
 }
 

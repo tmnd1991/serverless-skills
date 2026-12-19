@@ -1,5 +1,17 @@
 # Filter skills per client
 
+The filter only chooses what a client sees. Who may connect is decided earlier, by the API
+Gateway authorizer: every authorized caller can reach every skill.
+
+```mermaid
+flowchart LR
+    c["client:<br/>/mcp?skills=@lab,git-*,!git-old"] --> g["API Gateway authorizer<br/>(who may call)"]
+    g --> p["server parses ?skills="]
+    p --> add["add: @lab and git-*"]
+    add --> sub["subtract: !git-old<br/>(always last)"]
+    sub --> v["skills the client sees"]
+```
+
 Add `?skills=` to the endpoint URL to choose what a client sees. Without it, a client sees every
 skill. With it, the value is a comma-separated list of tokens, and each one adds to what is seen:
 

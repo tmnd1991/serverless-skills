@@ -150,6 +150,6 @@ authorizer.
 
 ## Out of scope
 
-- A custom domain (a later step), CloudFront and WAF.
+- CloudFront and WAF. (A custom domain is optional Terraform: `domain_name`, `certificate_arn`, `route53_zone_id`.)
 - Managing Entra with Terraform (`azuread`) or switching to the `oauth21` endpoint (ADR-0004).
 - Changing the app role model or per-user skill filtering.

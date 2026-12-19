@@ -1,6 +1,11 @@
 output "api_url" {
-  description = "Base URL of the API, with the stage and a trailing slash. The MCP endpoint is <api_url>mcp."
+  description = "Base URL of the API with a trailing slash: the custom domain, or the default URL with the stage. The MCP endpoint is <api_url>mcp."
   value       = "${local.api_base_url}/"
+}
+
+output "custom_domain_target" {
+  description = "With domain_name: the regional domain name to point a CNAME or alias record at (null otherwise, and unneeded with route53_zone_id)."
+  value       = local.custom_domain ? aws_api_gateway_domain_name.custom[0].regional_domain_name : null
 }
 
 output "mcp_endpoint" {

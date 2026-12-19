@@ -1,5 +1,15 @@
 # Add a skill
 
+```mermaid
+flowchart LR
+    f["skills/&lt;name&gt;/SKILL.md<br/>+ supporting files"] --> m{"skills source"}
+    m -->|"bundled"| b["scripts/build.sh<br/>+ terraform apply"]
+    m -->|"S3"| s3["upload tarball<br/>(warm functions refresh)"]
+    b --> srv["skills-server<br/>catalog in memory"]
+    s3 --> srv
+    srv -->|"/mcp, after the gateway authorizer"| c["clients see skill://&lt;name&gt;/..."]
+```
+
 1. Create `skills/<name>/SKILL.md` with frontmatter:
    ```markdown
    ---

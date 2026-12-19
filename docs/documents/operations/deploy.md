@@ -39,6 +39,19 @@ Terraform zips `dist/` with `archive_file`. `source_code_hash` makes any change 
 or the bundled skills redeploy the function.
 
 What gets created:
+
+```mermaid
+flowchart LR
+    c["MCP client"] --> d{"custom domain?"}
+    d -->|"no (default)"| u["https://&lt;id&gt;.execute-api.&lt;region&gt;.amazonaws.com/v1"]
+    d -->|"domain_name set"| cd["https://&lt;domain_name&gt;<br/>(ACM cert, base path mapping,<br/>optional Route 53 record)"]
+    u --> g["REST API"]
+    cd --> g
+    g -->|"/mcp"| a["authorizer function<br/>reads the bearer token"]
+    g -->|"all routes"| s["server function<br/>reads the bundle signing key"]
+    a -.-> e["Entra ID JWKS"]
+```
+
 - the server Lambda function: `provided.al2023`, arm64, 256 MB, 10 s, with the LWA layer, an IAM
   role with `AWSLambdaBasicExecutionRole` and read access to the bundle signing key, and a log
   group with 90-day retention
@@ -56,6 +69,48 @@ What gets created:
   no recovery window.
 - `bundle_url_ttl_secs` (default `300`), passed as `BUNDLE_URL_TTL_SECS`
 - the `ENTRA_*` env vars, only for the `entra_*` variables you set (see [Entra ID](entra-id.md))
+
+## Custom domain
+
+By default the API is on its `execute-api` URL, and the stage (`v1`) is the first path segment of
+every URL. A custom domain removes the prefix and gives clients a stable name. Everything is
+optional and off until `domain_name` is set:
+
+```hcl
+# terraform.tfvars
+domain_name     = "skills.example.com"
+certificate_arn = "arn:aws:acm:eu-west-1:123456789012:certificate/..."  # same region as the API
+route53_zone_id = "Z0123456789ABC"   # optional: Terraform creates the alias record
+```
+
+```mermaid
+sequenceDiagram
+    participant Y as You
+    participant A as ACM
+    participant T as terraform apply
+    participant D as DNS
+    participant C as MCP client
+    Y->>A: request a certificate for the domain (same region), validate it
+    Y->>T: set domain_name, certificate_arn (and route53_zone_id)
+    T->>T: domain name, base path mapping at the root, MCP_BASE_PATH empty,<br/>MCP_ALLOWED_HOSTS = the domain, execute-api endpoint off
+    alt route53_zone_id set
+        T->>D: alias A record to the regional domain name
+    else
+        Y->>D: CNAME or alias to terraform output custom_domain_target
+    end
+    C->>D: skills.example.com
+    D-->>C: API Gateway
+```
+
+- No Rust or Entra changes: the server's `MCP_BASE_PATH` becomes empty and `MCP_ALLOWED_HOSTS`
+  is pinned to the domain (`allowed_hosts` is ignored).
+- `disable_default_api_endpoint` (default `true` with a domain) turns off the `execute-api`
+  URL, so only the domain reaches the API. Set it to `false` for a transition period.
+- The `401` hint in `WWW-Authenticate` points at the domain.
+- `terraform output mcp_endpoint` is the new URL: update the client configs. The Entra app
+  registrations hold the clients' redirect URIs, not the server's URL, so they stay as they are.
+- The deploy role of GitHub Actions needs `apigateway:GET` on the domain and, with
+  `route53_zone_id`, read access to the zone; `terraform/bootstrap` grants both.
 
 ## Test the deployment
 

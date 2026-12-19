@@ -88,3 +88,9 @@ fn explicit_allowed_hosts_win() {
     let apply = deploy(API_URL_OUTPUT, Some("a.example,b.example"));
     assert_eq!(apply.allowed_hosts.as_deref(), Some("a.example,b.example"));
 }
+
+#[test]
+fn deploy_pins_a_custom_domain_without_a_stage() {
+    let apply = deploy("echo -n https://skills.example.com/", None);
+    assert_eq!(apply.allowed_hosts.as_deref(), Some("skills.example.com"));
+}

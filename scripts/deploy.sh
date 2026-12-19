@@ -15,7 +15,7 @@ if [[ ${1:-} == --no-skills ]]; then BUILD_FLAG=--no-skills; shift; fi
 # allowed_hosts in terraform.tfvars or -var overrides this value.
 if [[ -z ${TF_VAR_allowed_hosts:-} ]]; then
   url=$(terraform -chdir=terraform output -raw api_url || true)
-  if [[ $url =~ ^https://([A-Za-z0-9.-]+)/[A-Za-z0-9_-]+/$ ]]; then
+  if [[ $url =~ ^https://([A-Za-z0-9.-]+)/([A-Za-z0-9_-]+/)?$ ]]; then
     export TF_VAR_allowed_hosts=${BASH_REMATCH[1]}
     echo "allowed_hosts default: $TF_VAR_allowed_hosts"
   else

@@ -166,13 +166,15 @@ Lambda runs.
 |---|---|---|
 | `build.rs` | Generates the Rust types of `skillset.yaml` from its JSON Schema with typify. | Build time only. |
 | `lambda/bootstrap` | The launcher (§ 3.1). Stops the start if a variable is missing or a secret cannot be read, and names it on stderr. | The only code that knows about Secrets Manager. Accepts alphanumeric secrets only. Prints no secret and no response body. |
-| `src/main.rs` | Reads env vars, builds `Auth` (fails on no mechanism or a partial `ENTRA_*` set), derives the Entra URLs from `ENTRA_TENANT_ID`, picks bundled or S3 mode and one or several archives (`SKILLS_*_URI(S)`, `SKILLS_DIR(S)`), loads the catalog once, serves on `0.0.0.0:$PORT`, handles SIGTERM/Ctrl-C. | The only place that reads env vars, except AWS region and credentials, which `S3Source::sdk_config` resolves through `aws_config` once for all archives. No request logic. |
-| `src/lib.rs` | `SkillServer` (rmcp `ServerHandler`), `build_router` (routes, transport config, middleware, `/version`), `load_catalog` and `load_catalogs` (directories), `AllowedHosts`, `AppConfig` (`auth: Auth`, `allowed_hosts`, `bundle: BundleConfig`), `GIT_SHA`. Re-exports `ArchiveConfig`, `Auth`, `BearerToken`, `BoxFuture`, `BundleConfig`, `Catalog`, `EntraConfig`, `Discovery`, `Fetched`, `MAX_ARCHIVES`, `RefreshConfig`, `Refresher`, `S3Prefix`, `S3Source`, `SigningKey` and `SkillSource`. | Owns the HTTP and MCP contract. Each request takes one snapshot of the catalog and reads only from it. Depends on `auth`, `bundle`, `catalog`, `entra`, `filter`, `http`, `keys`, `oauth`, `refresh`, `skillset`, `source` and `validate`, which are private modules. |
-| `src/auth.rs` | `BearerToken` newtype (non-empty, `Debug` prints `[REDACTED]`), the `Auth` enum (`Static`, `Entra`, `Both`) and the `require_auth` middleware: static token first (constant-time compare), then Entra. Maps outcomes to `401`, `403` and `503`. | Knows nothing about MCP or skills. |
-| `src/entra.rs` | `EntraConfig` (`issuer`, `jwks_url`, `authorize_url`, `token_url`, `client_id`, `required_role`, `scope`) and token validation: RS256 only, exact `iss` and `aud`, `exp`/`nbf` with 60 s leeway, required role in `roles`. JWKS cache with lazy fetch, one fetch at a time, and a wait after a refetch or a failed fetch. | Takes URLs, not a tenant ID (`main.rs` derives them). Knows nothing about MCP. |
+| `src/main.rs` | Reads env vars, reads the optional `ENTRA_*` set (fails on a partial one) and `MCP_BASE_PATH`, refuses to start outside Lambda unless `MCP_AUTH_DISABLED=1` (loopback only), picks bundled or S3 mode and one or several archives (`SKILLS_*_URI(S)`, `SKILLS_DIR(S)`), loads the catalog once, serves on `0.0.0.0:$PORT` (`127.0.0.1` with `MCP_AUTH_DISABLED`), handles SIGTERM/Ctrl-C. | The only place that reads env vars, except AWS region and credentials, which `S3Source::sdk_config` resolves through `aws_config` once for all archives. No request logic. |
+| `src/lib.rs` | `SkillServer` (rmcp `ServerHandler`), `build_router` (routes, transport config, middleware, `/version`), `load_catalog` and `load_catalogs` (directories), `AllowedHosts`, `AppConfig` (`entra: Option<EntraConfig>`, `allowed_hosts`, `base_path`, `bundle: BundleConfig`), `GIT_SHA`. Re-exports `ArchiveConfig`, `Authorizer`, `BearerToken`, `Decision`, `EntraUser`, `Identity`, `BoxFuture`, `BundleConfig`, `Catalog`, `EntraConfig`, `Discovery`, `Fetched`, `MAX_ARCHIVES`, `RefreshConfig`, `Refresher`, `S3Prefix`, `S3Source`, `SigningKey` and `SkillSource`. | Owns the HTTP and MCP contract. Each request takes one snapshot of the catalog and reads only from it. Depends on `auth`, `bundle`, `caller`, `catalog`, `entra`, `filter`, `http`, `keys`, `oauth`, `refresh`, `skillset`, `source` and `validate`, which are private modules. |
+| `src/auth.rs` | `BearerToken` newtype (non-empty, `Debug` prints `[REDACTED]`) and `Authorizer`: `decide(Authorization header)` returns `Decision` (`Allow(Identity)`, `Unauthorized`, `Forbidden`, `Unavailable`). Static token first (constant-time compare), then Entra. | Used by the authorizer binary only. Knows nothing about HTTP, MCP or skills. |
+| `src/bin/authorizer.rs` | The API Gateway `REQUEST` authorizer (`lambda_runtime`): reads `MCP_BEARER_TOKEN` and `ENTRA_*`, turns a `Decision` into an allow policy with the caller in its context, a deny policy, or the error `Unauthorized`. The policy covers the whole stage because the gateway caches it per token. | The only entry point that checks credentials. |
+| `src/caller.rs` | `record_caller` middleware: reads the authorizer context (`caller`, `oid`, `username`) from the `x-amzn-request-context` header that Lambda Web Adapter adds, and stores a `Caller` for the `skill used` log line. | Validates nothing: the gateway has already decided. A missing context logs `auth=unknown`. |
+| `src/entra.rs` | `EntraConfig` (`issuer`, `jwks_url`, `authorize_url`, `token_url`, `client_id`, `required_role`, `scope`; `EntraConfig::from_env` derives the URLs from `ENTRA_TENANT_ID`) and token validation: RS256 only, exact `iss` and `aud`, `exp`/`nbf` with 60 s leeway, required role in `roles`. JWKS cache with lazy fetch, one fetch at a time, and a wait after a refetch or a failed fetch. | Knows nothing about MCP. The server uses only the settings, the authorizer also the validation. |
 | `src/oauth.rs` | Open routes, mounted only with Entra: Protected Resource Metadata (RFC 9728), authorization-server metadata, `/oauth/authorize` redirect without `resource` and filtered `/oauth/token` forwarding (login grants and listed fields only). | Stateless: stores nothing, logs only the token response status. |
 | `src/bundle.rs` | `SigningKey` and `BundleConfig`, URL signing and checking, the open `/bundle/{name}` route and its `tar.gz`, the block appended to `SKILL.md` and the text of `bundle://<name>`. | Finds the skill set that serves the skill in the current snapshot and reads file bytes and permission bits from that skill set's directory; the catalog decides which files exist. |
-| `src/http.rs` | `BaseUrl`: `<base>`, parsed from `X-Forwarded-Proto` (default `http`) and `Host` and checked against `AllowedHosts`. The `require_base_url` middleware stores it in the request extensions, or answers `400` or `403`. | Only a `BaseUrl` may build a URL of this server. Used by `auth.rs`, `bundle.rs`, `lib.rs` and `oauth.rs`. |
+| `src/http.rs` | `BaseUrl`: `<base>`, parsed from `X-Forwarded-Proto` (default `http`), `Host` (checked against `AllowedHosts`) and the configured `MCP_BASE_PATH` (`PublicUrl`). The `require_base_url` middleware stores it in the request extensions, or answers `400` or `403`. | Only a `BaseUrl` may build a URL of this server. Used by `bundle.rs`, `lib.rs` and `oauth.rs`. |
 | `src/catalog.rs` | `Skillset` (one loaded archive: its rmcp `SkillCatalog`, manifest, member skills, directory), `Snapshot` (every loaded skill set, the pending archives, the routing of skill URIs) and `Catalog` (the current snapshot, swapped whole). | Knows nothing about HTTP, auth or S3. A snapshot is never changed after it is built. |
 | `src/keys.rs` | `NameKey`: NFKC and lowercase form of names and URIs, with path ancestry. | Comparison only. Messages print the original spelling. |
 | `src/skillset.rs` | Parses the optional `skillset.yaml` ([ADR 0003](documents/architecture/adr/0003-skill-set-manifest.md)) into a `Manifest`: `name`, `version` and `Members` (every skill, or the skills its `skills` globs allow). Deserializes into types that `build.rs` generates from `schemas/skillset.v1.schema.json`, which validate `manifestVersion`, `name` and `version`. Checks in Rust only what the generated types do not: a non-empty `skills` list and the glob syntax. | No manifest means every skill and no name. Chooses visibility only; it is not access control. |
@@ -180,35 +182,28 @@ Lambda runs.
 | `src/validate.rs` | The rules for serving several archives: unique and selectable skill set names, no skill name in two archives, no skill root nested across archives, total size. Also the in-archive duplicate check. Reports every problem, sorted, up to 20. | Pure checks over loaded skill sets. |
 | `src/refresh.rs` | `Refresher`: cold start (`start`, or `discover` to list the archives first and again before each refresh) and request-driven refresh. Slots that are never reused. Fetches all archives in parallel, builds the next snapshot, validates it, swaps it in. Pending archives, rejected versions, per-archive ETags. `RefreshConfig`, `ArchiveConfig`. | Uses `SkillSource` only. Takes the ETag from the loaded skill set, so a rejected version is never recorded. |
 | `src/source.rs` | `SkillSource` trait (`id`, `fetch(etag, dest, max_bytes)`), `Fetched` and `S3Source`. `Discovery` trait (`id`, `list(limit)`) and `S3Prefix`, which lists `*.tar.gz` directly under a prefix. Unpacks the S3 response stream safely into the directory it is given (no tarball on disk). Refuses a tarball whose regular files exceed the byte budget. | Extension point for new skill sources. Knows nothing about MCP, skill sets or where the directory lives. |
-| `tests/http.rs` | Starts the real router on a random port. Checks open routes, static and Entra auth against a fake Entra server (JWKS and token endpoint), the OAuth routes, `skills/list`, `resources/read`, the filter, the skill set manifest, several skill sets with `@skillset`, and `/version` with a pending archive. Signs tokens with the test-only keys in `tests/fixtures/entra/`. | Uses the public library API only. |
+| `tests/http.rs` | Starts the real router on a random port. Checks open routes, the OAuth routes against a fake Entra token endpoint, the base path, `skills/list`, `resources/read`, the filter, the skill set manifest, several skill sets with `@skillset`, and `/version` with a pending archive. Signs tokens with the test-only keys in `tests/fixtures/entra/`. | Uses the public library API only. |
+| `tests/authorizer.rs` | The authorizer decision against a fake Entra JWKS server: static token, valid and invalid Entra tokens, missing role, JWKS caching, refetch limits and outages. Signs tokens with the test-only keys in `tests/fixtures/entra/`. | Uses the public library API only. |
 | `tests/bundle.rs` | Integration test of the signed bundle download and the `SKILL.md` block. | Uses the public library API only. |
 | `tests/bootstrap.rs` | Runs `lambda/bootstrap` against a fake Secrets Manager and a stub server. | Does not use the library. |
 | `tests/deploy.rs` | Runs `scripts/deploy.sh` with a stub build, `terraform` and `curl`. | Does not use the library. |
 | `tests/usage_log.rs` | Integration test of the `skill used` log line, in its own binary so no other test hits the callsite. | Uses the public library API only. |
 
-Middleware order on `/mcp`: `require_base_url` runs first, then `require_auth`, then `refresh` (S3 mode with `SKILLS_REFRESH_SECS` > 0), then
-the rmcp `StreamableHttpService`. Requests that fail auth (`401`, `403`, `503`) never trigger S3 calls. All
-are route layers. `require_base_url` also covers the three OAuth metadata paths, the others only `/mcp`.
+Middleware order on `/mcp` in the server: `require_base_url` runs first, then `record_caller`, then
+`refresh` (S3 mode with `SKILLS_REFRESH_SECS` > 0), then the rmcp `StreamableHttpService`. All are
+route layers. `require_base_url` also covers the three OAuth metadata paths, the others only
+`/mcp`. There is no auth middleware: the API Gateway authorizer decides before the request
+arrives, and a request that fails it never reaches the Lambda or triggers S3 calls. The decision
+itself is the flowchart in [§ 6.1](#61-security).
 
 ```mermaid
 flowchart TD
-    req["POST /mcp"] --> b{"Host and scheme<br/>valid, host allowed?"}
+    req["POST /mcp<br/>(already authorized by the gateway)"] --> b{"Host and scheme<br/>valid, host allowed?"}
     b -- malformed --> b400["400"]
     b -- "not allowed" --> b403["403"]
-    b -- yes --> st{"static token<br/>matches?"}
-    st -- yes --> ok["refresh, then rmcp"]
-    st -- no --> en{"Entra<br/>configured?"}
-    en -- no --> u1["401 Bearer"]
-    en -- yes --> tok{"token present?"}
-    tok -- no --> u2["401 Bearer resource_metadata=..."]
-    tok -- yes --> keys{"JWKS key<br/>for kid?"}
-    keys -- "fetch failed" --> s503["503"]
-    keys -- "no RS256 / unknown kid" --> u2
-    keys -- found --> chk{"signature, iss, aud,<br/>exp, nbf valid?"}
-    chk -- no --> u2
-    chk -- yes --> role{"role in roles?"}
-    role -- no --> f403["403 insufficient_scope"]
-    role -- yes --> ok
+    b -- yes --> c["record_caller:<br/>authorizer context to the request"]
+    c --> r["refresh skills if due<br/>(S3 mode)"]
+    r --> m["rmcp: skills/list, skills/get,<br/>resources/read, ..."]
 ```
 
 Invariants:
@@ -243,24 +238,36 @@ Invariants:
 flowchart TB
     subgraph dev["Maintainer workstation"]
         build["scripts/build.sh<br/>(nix-shell, cargo lambda --arm64)"]
-        dist[("dist/<br/>bootstrap, skills-server, skills/")]
+        dist[("dist/<br/>bootstrap, skills-server,<br/>authorizer, skills/")]
         tf["terraform/<br/>S3 state"]
         build --> dist --> tf
     end
     subgraph region["AWS region (default eu-west-1)"]
-        fn["Lambda function + LWA layer"]
-        furl["API Gateway REST API<br/>+ authorizer function"]
-        role["IAM role"]
-        secrets["Secrets<br/>(Secrets Manager)"]
+        apigw["API Gateway REST API<br/>stage v1, throttling,<br/>gateway responses"]
+        dom["Custom domain + ACM certificate<br/>+ base path mapping (optional)"]
+        authz["Authorizer function<br/>(authorizer, no LWA)"]
+        fn["Server function + LWA layer<br/>(skills-server)"]
+        roles["IAM role per function"]
+        secrets["Secrets Manager<br/>bearer token, signing key"]
         bucket[("Skills bucket<br/>(S3 mode)")]
-        lg["Log group"]
+        lg["Log groups"]
+        dns["Route 53 record<br/>(optional)"]
     end
     tf -- "archive_file zip + apply" --> fn
-    tf --> furl
-    tf --> role
+    tf --> authz
+    tf --> apigw
+    tf --> dom
+    tf --> dns
+    tf --> roles
     tf --> secrets
     tf --> bucket
     tf --> lg
+    dom --> apigw
+    dns --> dom
+    apigw -- "/mcp" --> authz
+    apigw -- "all routes" --> fn
+    authz -. "reads bearer token" .-> secrets
+    fn -. "reads signing key" .-> secrets
 ```
 
 | Environment / Node | Containers Deployed | Notes |
@@ -268,7 +275,7 @@ flowchart TB
 | Maintainer workstation | Build toolchain, Terraform | `scripts/deploy.sh` runs `build.sh`, then `terraform apply` with `allowed_hosts` pinned to the API host, then prints `/version`. It never uploads skills. |
 | GitHub Actions (`deploy.yml`) | Build toolchain, Terraform | Runs `scripts/deploy.sh --no-skills` for `main` after approval in the `production` environment. Gets AWS credentials through OIDC. |
 | AWS Lambda (one function, default name `skills-server`) | LWA layer, `bootstrap`, `skills-server`, bundled `skills/` (bundled mode) | Zip built from `dist/`. `source_code_hash` redeploys on any binary or skill change. |
-| API Gateway REST API | — | Regional, default `execute-api` URL, `*/*` binary media type, stage with throttling, a `REQUEST` authorizer on `/mcp`, `401`/`403` gateway responses that carry `WWW-Authenticate`. Lambda permissions allow only this API to invoke the two functions. |
+| API Gateway REST API | — | Regional, default `execute-api` URL (or the optional custom domain: `domain_name`, `certificate_arn`, optional `route53_zone_id`; then no stage prefix and, by default, the `execute-api` endpoint is disabled), `*/*` binary media type, stage with throttling, a `REQUEST` authorizer on `/mcp`, `401`/`403` gateway responses that carry `WWW-Authenticate`. Lambda permissions allow only this API to invoke the two functions. |
 | Authorizer function | — | Same zip, `LAMBDA_BINARY=authorizer`, its own role that reads only the bearer token secret. |
 | S3 (S3 mode) | Skills tarball | Private, versioned. Rollback = restore an older object version. Publish once after the first apply, or cold starts fail. |
 
@@ -292,7 +299,7 @@ Dependency versions are not listed here: `Cargo.toml` and `Cargo.lock` (Rust) an
   The generated code needs `regress` and `json-serde` at runtime.
 - **S3:** `aws-config`, `aws-sdk-s3`; `flate2` + `tar` to unpack.
 - **Logging:** `tracing`, `tracing-subscriber` (JSON).
-- **Tests:** `cargo test`, `reqwest`, `tempfile`; a fake Entra server in `tests/http.rs`.
+- **Tests:** `cargo test`, `reqwest`, `tempfile`; a fake Entra server in `tests/http.rs` and `tests/authorizer.rs`.
 - **Build:** Nix (`shell.nix`, pinned nixpkgs; `.envrc` for direnv), cargo-lambda, Zig.
 - **Dependency gates:** cargo-deny (`deny.toml`), cargo-machete, both from `shell.nix`.
   `deny.toml` allows MPL-2.0 only for `version-ranges`, a build-time dependency of typify.
@@ -304,6 +311,109 @@ Dependency versions are not listed here: `Cargo.toml` and `Cargo.lock` (Rust) an
 # 6. Cross-Cutting Concerns
 
 ## 6.1 Security
+
+Who checks what, and where. The gateway authorizes `/mcp`; the server is open to the gateway
+only and checks `Host` and signed bundle links itself.
+
+```mermaid
+flowchart LR
+    c["MCP client"] --> g
+    subgraph aws["AWS"]
+        g["API Gateway<br/>throttling, TLS"]
+        a["Authorizer Lambda<br/>token + role check"]
+        s["Server Lambda<br/>no credential check on /mcp"]
+    end
+    g -- "/mcp: Authorization header" --> a
+    a -- "allow + caller context,<br/>or 401 / 403" --> g
+    g -- "authorized /mcp" --> s
+    g -- "open routes: /healthz, /version,<br/>/.well-known/*, /oauth/*, /bundle/*" --> s
+    s -. "/bundle: HMAC-signed URL" .- c
+    a -- "JWKS" --> e["Entra ID"]
+    s -- "token forwarding" --> e
+```
+
+How one `/mcp` request is authorized. The gateway caches the authorizer's answer per
+`Authorization` header for `authorizer_cache_ttl_secs` (default 300), so the second request with
+the same token skips the authorizer:
+
+```mermaid
+sequenceDiagram
+    participant C as MCP client
+    participant G as API Gateway
+    participant A as Authorizer Lambda
+    participant E as Entra ID (JWKS)
+    participant S as Server Lambda
+    C->>G: POST /mcp, Authorization: Bearer token
+    alt answer cached for this token
+        G->>G: reuse the cached policy
+    else not cached
+        G->>A: REQUEST event (headers, methodArn)
+        alt static token matches
+            A-->>G: Allow, context caller=static
+        else Entra token
+            A->>E: GET JWKS (first use or unknown kid)
+            E-->>A: signing keys (cached per instance)
+            A->>A: RS256, iss, aud, exp, nbf, role in roles
+            A-->>G: Allow with oid and username, or Deny (no role)
+        else missing or invalid token
+            A-->>G: error Unauthorized
+        end
+    end
+    alt Allow
+        G->>S: invoke with the authorizer context
+        S-->>C: 200 (the server logs who called)
+    else Deny
+        G-->>C: 403, WWW-Authenticate: Bearer error="insufficient_scope"
+    else Unauthorized
+        G-->>C: 401, WWW-Authenticate: Bearer resource_metadata=...
+    end
+```
+
+The authorizer's decision, in order:
+
+```mermaid
+flowchart TD
+    h{"Authorization:<br/>Bearer token?"} -- no --> u["Unauthorized: 401"]
+    h -- yes --> st{"matches the<br/>static token?"}
+    st -- yes --> ok["Allow, caller=static"]
+    st -- no --> en{"Entra<br/>configured?"}
+    en -- no --> u
+    en -- yes --> kid{"RS256 token, JWKS key<br/>for its kid?"}
+    kid -- "JWKS fetch failed" --> s5["authorizer error: 500<br/>(retry after 30 s)"]
+    kid -- "no / unknown kid" --> u
+    kid -- yes --> v{"signature, iss, aud,<br/>exp, nbf valid?"}
+    v -- no --> u
+    v -- yes --> role{"required role<br/>in roles?"}
+    role -- no --> f["Deny: 403 insufficient_scope"]
+    role -- yes --> ok2["Allow, caller=entra<br/>(oid, username in the context)"]
+```
+
+Entra login, once per user (refresh tokens keep it going; see
+[Entra ID](documents/operations/entra-id.md) for the details):
+
+```mermaid
+sequenceDiagram
+    participant C as MCP client
+    participant G as API Gateway
+    participant S as Server Lambda (OAuth routes)
+    participant E as Entra ID
+    C->>G: POST /mcp (no token)
+    G-->>C: 401 + resource_metadata hint (gateway response)
+    C->>G: GET /.well-known/oauth-protected-resource/mcp
+    G->>S: open route
+    S-->>C: resource, authorization server = this API
+    C->>G: GET /.well-known/oauth-authorization-server (or openid-configuration)
+    S-->>C: authorize and token endpoints on this API
+    C->>G: GET /oauth/authorize (with resource)
+    S-->>C: 302 to Entra, without resource
+    C->>E: user logs in, Entra redirects to the client with a code
+    C->>G: POST /oauth/token (code)
+    S->>E: allowed fields only, without resource
+    E-->>S: access token (+ refresh token)
+    S-->>C: relayed unchanged
+    C->>G: POST /mcp, Bearer access token
+    Note over G: authorizer flow above
+```
 
 - **Authentication:** `/mcp` requires `Authorization: Bearer <token>`, checked by the API Gateway
   authorizer ([ADR 0008](documents/architecture/adr/0008-authenticate-mcp-in-an-api-gateway-authorizer.md)),
@@ -446,7 +556,7 @@ revised decisions as ADRs with the `lab-architecture-decision-records` skill.
 | R10 | Risk | A leaked bundle URL downloads one skill until `exp`. A compromised skills source can now ship scripts that the agent runs, not only text. Every deployment needs `BUNDLE_SIGNING_KEY`, or it does not start. | <!-- TODO(owner) --> | Short TTL, one skill per URL, read-only route. The bucket is private and versioned; Claude Code asks before running scripts unless the user allows them. |
 | R11 | Risk | S3 mode: `/bundle` never refreshes the catalog (it reads the current snapshot, so it never mixes versions on one instance), and each warm instance has its own. After a publish, a link from an updated instance can reach an old one, which answers `404` for a new skill or sends the old files of an updated skill. | <!-- TODO(owner) --> | Accepted: skills change about once a day. An `/mcp` request that refreshes the old instance, or its replacement, ends the mismatch. Revisit if publishes become frequent. |
 | R12 | Risk | `/oauth/token` is open and has no rate limit. A flood of well-formed requests with fake codes can make Entra throttle the Lambda's IP address. Entra logins and refreshes then fail. | <!-- TODO(owner) --> | Accepted. `reserved_concurrency` bounds the load. The static token keeps working. |
-| R13 | Risk | The gateway shape (REST API on the default URL, stage prefix, `401` with `WWW-Authenticate`, binary `/bundle` responses, metadata discovery under the stage) was not verified on a deployment when ADR 0008 was written. | <!-- TODO(owner) --> | Check login and refresh with Claude Code, Copilot CLI and VS Code, and a `/bundle` download, after the first deploy; then record facts. A custom domain removes the stage prefix. |
+| R13 | Risk | The gateway shape (REST API on the default URL, stage prefix, `401` with `WWW-Authenticate`, binary `/bundle` responses, metadata discovery under the stage) was not verified on a deployment when ADR 0008 was written. | <!-- TODO(owner) --> | Check login and refresh with Claude Code, Copilot CLI and VS Code, and a `/bundle` download, after the first deploy; then record facts. The optional custom domain (`domain_name`) removes the stage prefix. |
 
 ## 8.1 Limitations
 

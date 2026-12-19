@@ -3,6 +3,20 @@
 Prerequisites: [Nix](https://nixos.org/download/). Enter the pinned toolchain with `nix-shell`, or run
 `direnv allow` once so `.envrc` loads it on `cd`. Outside nix, macOS fails to link the tests (`-liconv`).
 
+Locally there is no gateway, so the server does no authentication at all. That is safe only on
+your machine, which is why it needs `MCP_AUTH_DISABLED=1`, listens on `127.0.0.1` and refuses to start
+on Lambda or with other hosts allowed:
+
+```mermaid
+flowchart LR
+    subgraph local["Your machine"]
+        cu["curl / MCP Inspector<br/>(no token needed)"] --> srv["cargo run<br/>MCP_AUTH_DISABLED=1<br/>127.0.0.1:8080"]
+    end
+    subgraph aws["AWS"]
+        c["MCP client"] --> g["API Gateway + authorizer"] --> f["same server binary<br/>(started only on Lambda)"]
+    end
+```
+
 ```bash
 nix-shell                        # skip with direnv
 ./scripts/check.sh               # fmt, clippy, tests

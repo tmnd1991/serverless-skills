@@ -1,5 +1,23 @@
 # Skills from S3
 
+```mermaid
+sequenceDiagram
+    participant P as Publisher (you or CI)
+    participant S3 as S3 bucket (versioned)
+    participant C as MCP client
+    participant G as API Gateway
+    participant F as Server Lambda
+    P->>S3: upload skills.tar.gz
+    C->>G: POST /mcp (authorized by the authorizer)
+    G->>F: request
+    alt SKILLS_REFRESH_SECS have passed
+        F->>S3: GetObject, If-None-Match
+        S3-->>F: 304, or the new tarball
+        F->>F: unpack, validate, swap the catalog
+    end
+    F-->>C: answer from the current catalog
+```
+
 To change skills without redeploying, apply with `skills_source = "s3"`. Terraform then creates
 a private bucket with versioning, grants the function `s3:GetObject` on the tarball, and sets
 `SKILLS_S3_URI`. Publish the skills after the first apply. Until you do, cold starts fail

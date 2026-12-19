@@ -132,9 +132,24 @@ data "aws_iam_policy_document" "deploy" {
   }
   # What the Terraform refresh reads of the API. A change to the API needs admin credentials.
   statement {
-    sid       = "ApiRead"
-    actions   = ["apigateway:GET"]
-    resources = ["arn:aws:apigateway:${var.region}::/restapis", "arn:aws:apigateway:${var.region}::/restapis/*"]
+    sid     = "ApiRead"
+    actions = ["apigateway:GET"]
+    resources = [
+      "arn:aws:apigateway:${var.region}::/restapis",
+      "arn:aws:apigateway:${var.region}::/restapis/*",
+      "arn:aws:apigateway:${var.region}::/domainnames",
+      "arn:aws:apigateway:${var.region}::/domainnames/*",
+    ]
+  }
+  # Only used when domain_name and route53_zone_id are set.
+  statement {
+    sid = "DnsRead"
+    actions = [
+      "route53:GetHostedZone",
+      "route53:ListResourceRecordSets",
+      "route53:ListTagsForResource",
+    ]
+    resources = ["arn:aws:route53:::hostedzone/*"]
   }
   statement {
     sid = "SkillsBucketRead"

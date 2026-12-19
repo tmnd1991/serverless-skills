@@ -1,5 +1,19 @@
 # Connect a client
 
+Two ways to prove who you are. The API Gateway authorizer checks either one before the server
+sees the request:
+
+```mermaid
+flowchart TD
+    c["MCP client"] --> q{"How does the client authenticate?"}
+    q -->|"static token<br/>(header in .mcp.json)"| t["Authorization: Bearer ${SKILLS_MCP_TOKEN}<br/>on every request"]
+    q -->|"Entra ID<br/>(oauth block, no header)"| l["First 401 starts a browser login;<br/>the client then sends and refreshes<br/>its own access token"]
+    t --> g["API Gateway authorizer:<br/>token matches the static token"]
+    l --> g2["API Gateway authorizer:<br/>valid Entra token with the required role"]
+    g --> ok["skills/list, skills/get, resources/read"]
+    g2 --> ok
+```
+
 ## With the static token
 
 To connect Claude Code (or any client that reads `.mcp.json`) to the server, put this file at

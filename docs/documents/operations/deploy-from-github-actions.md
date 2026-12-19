@@ -1,5 +1,20 @@
 # Deploy from GitHub Actions
 
+```mermaid
+sequenceDiagram
+    participant G as GitHub push to main
+    participant R as production environment (reviewer)
+    participant I as AWS STS (OIDC)
+    participant T as terraform apply
+    participant A as AWS
+    G->>R: wait for approval
+    R->>I: ID token, assume the deploy role
+    I-->>R: short-lived credentials
+    R->>T: scripts/deploy.sh --no-skills
+    T->>A: update both Lambda functions (same zip)
+    Note over T,A: the role cannot create resources or change the API:<br/>that needs admin credentials from a workstation
+```
+
 `.github/workflows/deploy.yml` runs `scripts/deploy.sh --no-skills` for every push to `main`, or
 when you start it by hand. The job waits for approval. It then gets short-lived AWS credentials
 through OIDC, so GitHub stores no AWS keys. It deploys in S3 mode to `eu-west-1`, with

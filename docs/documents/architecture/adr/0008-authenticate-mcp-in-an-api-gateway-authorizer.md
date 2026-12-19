@@ -25,6 +25,21 @@ shaped the choice:
 
 ## Decision
 
+Before and after:
+
+```mermaid
+flowchart LR
+    subgraph before["Before"]
+        c1["client"] --> f1["Function URL (NONE)"] --> app1["server:<br/>require_auth, JWKS, role check<br/>+ OAuth routes"]
+    end
+    subgraph after["After"]
+        c2["client"] --> g2["API Gateway"]
+        g2 -->|"/mcp"| z2["authorizer Lambda:<br/>token + role check"]
+        z2 --> g2
+        g2 --> app2["server:<br/>no auth on /mcp<br/>+ OAuth routes"]
+    end
+```
+
 - A **REST API** fronts the server Lambda. `/mcp` has a `REQUEST` Lambda authorizer; the other
   routes (`/healthz`, `/version`, `/bundle/*`, `/.well-known/*`, `/oauth/*`) have none.
 - The authorizer is a second binary (`authorizer`) in the same zip, started by
@@ -43,7 +58,9 @@ shaped the choice:
 - The server reads the caller from the `x-amzn-request-context` header that Lambda Web Adapter
   adds, only to log it. It validates nothing.
 - The default `execute-api` URL puts the stage in the path (`/v1/mcp`). `MCP_BASE_PATH`
-  (`/<stage>`) is part of every URL the server advertises. A custom domain is a later step.
+  (`/<stage>`) is part of every URL the server advertises. A custom domain is optional
+  (`domain_name`, `certificate_arn`, `route53_zone_id`): it maps the stage to the root, so
+  `MCP_BASE_PATH` is empty and no Rust changes. The `execute-api` endpoint is then disabled by default.
 - The server answers the authorization-server metadata also at
   `/.well-known/openid-configuration`, because RFC 8414 discovery for an issuer with a path
   looks outside the stage prefix, where API Gateway has no route.
@@ -66,11 +83,11 @@ shaped the choice:
 - **Cons**: auth code stays on the `/mcp` path, the goal of this change.
 - **Why not**: it is the problem this change removes.
 
-### Alternative 4: REST API with a custom domain now
+### Alternative 4: Require a custom domain
 - **Pros**: URLs without a stage prefix; standard metadata discovery.
 - **Cons**: needs a domain, an ACM certificate and DNS.
-- **Why not**: deferred by the owner; the base path and the OIDC-style metadata route cover the
-  default URL until then.
+- **Why not**: the owner starts on the default URL. The domain is optional Terraform instead, and
+  the base path and the OIDC-style metadata route cover the default URL.
 
 ## Consequences
 

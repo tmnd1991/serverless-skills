@@ -1,5 +1,14 @@
 # Several skill sets
 
+```mermaid
+flowchart LR
+    a1["backend.tar.gz<br/>skillset.yaml: backend"] --> snap
+    a2["ops.tar.gz<br/>skillset.yaml: ops"] --> snap
+    snap["one snapshot:<br/>rules checked, swapped whole"] --> srv["server"]
+    c["client /mcp?skills=@ops<br/>(authorized by the gateway)"] --> srv
+    srv --> r["skills of the set ops"]
+```
+
 To serve several skill sets from one server, give each its own archive: set `SKILLS_S3_URIS`
 (Terraform: `skills_keys`), or `SKILLS_DIRS` in bundled mode. Each archive is one skill set. Each
 needs a `skillset.yaml`, because the manifest `name` is what tells the sets apart. The single

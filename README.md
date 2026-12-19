@@ -23,6 +23,19 @@ Client ──HTTPS──▶ API Gateway (REST, default execute-api URL)
                                             └─ GET  /healthz, /version   open
 ```
 
+How a request is authorized ([details](docs/ARCHITECTURE.md#61-security)):
+
+```mermaid
+flowchart LR
+    c["MCP client"] -->|"POST /mcp<br/>Bearer token"| g["API Gateway"]
+    g -->|"Authorization header<br/>(cached per token)"| a["Authorizer Lambda<br/>static token or Entra token + role"]
+    a -->|"allow + caller / 401 / 403"| g
+    g -->|"authorized"| s["skills-server Lambda<br/>no auth code on /mcp"]
+    a -.->|"JWKS"| e["Entra ID"]
+    c -.->|"login: /oauth/*, /.well-known/*"| s
+    s -.->|"token pass-through"| e
+```
+
 ## Quick start
 
 Prerequisites: [Nix](https://nixos.org/download/).

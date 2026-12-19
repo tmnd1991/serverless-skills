@@ -12,23 +12,52 @@ facts in [docs/facts/entra-id/](../../facts/entra-id/README.md) and
 ```mermaid
 sequenceDiagram
     participant C as Claude Code
-    participant S as skills-server
+    participant G as API Gateway
+    participant A as Authorizer Lambda
+    participant S as skills-server (OAuth routes)
     participant E as Entra ID
-    C->>S: POST /mcp (no token)
-    S-->>C: 401, resource_metadata=<base>/.well-known/oauth-protected-resource/mcp
-    C->>S: GET /.well-known/oauth-protected-resource/mcp
-    C->>S: GET /.well-known/oauth-authorization-server
-    C->>S: GET /oauth/authorize?...&resource=...
+    C->>G: POST /mcp (no token)
+    G->>A: no Authorization header
+    A-->>G: Unauthorized
+    G-->>C: 401, resource_metadata=<base>/.well-known/oauth-protected-resource/mcp
+    C->>G: GET /.well-known/oauth-protected-resource/mcp
+    G->>S: open route
+    C->>G: GET /.well-known/oauth-authorization-server
+    G->>S: open route
+    C->>G: GET /oauth/authorize?...&resource=...
+    G->>S: open route
     S-->>C: 302 to Entra authorize URL, without resource
     C->>E: user logs in (browser)
     E-->>C: code on http://localhost:33418/callback
-    C->>S: POST /oauth/token (code, resource)
+    C->>G: POST /oauth/token (code, resource)
+    G->>S: open route
     S->>E: listed fields only, without resource
     E-->>S: access token
     S-->>C: Entra status, Content-Type and body
-    C->>S: POST /mcp, Bearer <access token>
-    S->>E: GET JWKS (first Entra token only, then cached)
+    C->>G: POST /mcp, Bearer <access token>
+    G->>A: Authorization header (answer cached per token)
+    A->>E: GET JWKS (first Entra token only, then cached)
+    A-->>G: Allow (role checked)
+    G->>S: /mcp request with the caller's identity
     S-->>C: 200
+```
+
+Where each part lives: the app registration and the role assignments are in Entra (by hand); the
+authorizer checks the token and the role; the server only forwards the login.
+
+```mermaid
+flowchart LR
+    subgraph entra["Entra ID (set up by hand)"]
+        reg["API app registration<br/>scope, app role"]
+        cli["client app registration<br/>(public client, redirect URIs)"]
+        asg["role assignments<br/>(users and groups)"]
+    end
+    subgraph aws["AWS (Terraform)"]
+        vars["entra_* variables"] --> auth["authorizer:<br/>iss, aud, signature, role"]
+        vars --> srv["server:<br/>authorize and token URLs, scopes"]
+    end
+    reg -.->|"client ID = aud,<br/>role name"| vars
+    asg -.->|"removing one revokes<br/>access for new tokens"| auth
 ```
 
 ## What `/oauth/token` forwards

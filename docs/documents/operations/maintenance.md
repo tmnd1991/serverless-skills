@@ -1,5 +1,23 @@
 # Maintenance
 
+```mermaid
+flowchart TD
+    r["request reaches the server"] --> h{"Host valid and in<br/>MCP_ALLOWED_HOSTS?"}
+    h -->|"malformed"| e400["400"]
+    h -->|"not allowed"| e403["403"]
+    h -->|"yes"| ok["served; the public URL =<br/>scheme + Host + MCP_BASE_PATH"]
+    t["role removed in Entra"] --> w["cached authorizer answers<br/>live up to authorizer_cache_ttl_secs"]
+    w --> d["then the authorizer denies (403)"]
+```
+
+## Authorizer cache and revocation
+
+API Gateway caches the authorizer's answer per `Authorization` header for
+`authorizer_cache_ttl_secs` (default 300, at most 3600). Removing a user's role assignment in
+Entra, or rotating the static token, takes effect for requests with a cached token only after
+that time. Lower it, down to 0 for no cache, if that window is too long; every request then calls
+the authorizer.
+
 ## Host allowlist
 
 The server builds its public URL from the `X-Forwarded-Proto` and `Host` headers. It puts that URL in the

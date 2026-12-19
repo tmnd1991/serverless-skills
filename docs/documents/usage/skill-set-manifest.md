@@ -1,5 +1,13 @@
 # Skill set manifest
 
+```mermaid
+flowchart LR
+    root["skills root:<br/>skill folders + skillset.yaml"] --> g["skills globs<br/>(! excludes)"]
+    g --> members["member skills<br/>= what this set serves"]
+    members --> q["client ?skills= chooses<br/>among the members"]
+    q --> seen["skills the client sees<br/>(after the gateway authorizer)"]
+```
+
 The skills root (the `skills/` folder, or the root of the S3 tarball) is one skill set. An
 optional `skillset.yaml` next to the skill folders names it, versions it and can narrow which
 of its skills are served. Start the file with the `yaml-language-server` comment, so editors

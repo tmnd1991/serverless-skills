@@ -1,5 +1,17 @@
 # Publish from GitLab
 
+```mermaid
+sequenceDiagram
+    participant J as GitLab job (main branch)
+    participant I as AWS STS (OIDC)
+    participant S3 as Skills bucket
+    participant F as Server Lambda
+    J->>I: ID token, assume gitlab-skills-s3-upload
+    I-->>J: short-lived credentials
+    J->>S3: PutObject (tarball or prefix)
+    Note over F: next authorized /mcp request after<br/>SKILLS_REFRESH_SECS refreshes from S3
+```
+
 `terraform/bootstrap/` can create the AWS side for a gitlab.com project: the OIDC provider and the
 role `gitlab-skills-s3-upload`. Only the `main` branch of the project can use the role. It can only
 write `skills.tar.gz` in the skills bucket, or, with `skills_prefix` set in `terraform/bootstrap`

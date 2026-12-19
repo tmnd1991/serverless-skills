@@ -4,6 +4,18 @@ The server and the authorizer read their configuration from environment variable
 authenticated by the API Gateway authorizer (`authorizer` binary), not by the server
 ([ADR 0008](../architecture/adr/0008-authenticate-mcp-in-an-api-gateway-authorizer.md)).
 
+Which settings each part reads (Terraform sets them on Lambda):
+
+```mermaid
+flowchart LR
+    tf["terraform.tfvars"]
+    tf -->|"entra_* variables"| A["authorizer function<br/>ENTRA_*, MCP_BEARER_TOKEN"]
+    tf -->|"entra_*, allowed_hosts, base path,<br/>skills_*, bundle_url_ttl_secs"| S["server function<br/>ENTRA_*, MCP_ALLOWED_HOSTS,<br/>MCP_BASE_PATH, SKILLS_*, BUNDLE_*"]
+    tf -->|"authorizer_cache_ttl_secs,<br/>api_rate_limit, api_burst_limit,<br/>domain_name"| G["API Gateway"]
+    sm["Secrets Manager"] -->|"bearer token<br/>(lambda/bootstrap)"| A
+    sm -->|"bundle signing key<br/>(lambda/bootstrap)"| S
+```
+
 | Var | Default | Meaning |
 |---|---|---|
 | `MCP_BEARER_TOKEN` | unset | **Authorizer only.** Static token that `/mcp` accepts (`Authorization: Bearer …`). Set it, the four `ENTRA_*` vars, or both. With neither, the authorizer refuses to start and names both options. |

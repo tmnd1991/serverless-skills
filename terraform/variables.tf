@@ -180,6 +180,39 @@ variable "api_stage_name" {
   }
 }
 
+variable "domain_name" {
+  description = <<-EOT
+    Custom domain for the API, e.g. "skills.example.com". Null keeps the default execute-api URL
+    (with the stage as a path prefix). With it, URLs have no prefix, MCP_ALLOWED_HOSTS is pinned
+    to this name (allowed_hosts is ignored) and certificate_arn is required.
+  EOT
+  type        = string
+  default     = null
+}
+
+variable "certificate_arn" {
+  description = "ACM certificate ARN for domain_name, issued in var.region (regional endpoint)."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.domain_name == null || var.certificate_arn != null
+    error_message = "domain_name needs certificate_arn."
+  }
+}
+
+variable "route53_zone_id" {
+  description = "Route 53 hosted zone ID of domain_name. Set it to create the DNS record; null leaves the record to you (see the custom_domain_target output)."
+  type        = string
+  default     = null
+}
+
+variable "disable_default_api_endpoint" {
+  description = "With domain_name set, turn off the default execute-api endpoint so that only the custom domain reaches the API. Ignored without domain_name."
+  type        = bool
+  default     = true
+}
+
 variable "api_rate_limit" {
   description = "API Gateway steady-state requests per second, for all routes together."
   type        = number
