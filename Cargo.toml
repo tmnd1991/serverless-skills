@@ -6,7 +6,7 @@ publish = false
 
 [package.metadata.cargo-machete]
 # Used only by the code build.rs generates, which cargo-machete does not scan.
-ignored = ["json-serde", "regress"]
+ignored = ["json-serde", "regress", "serde"]
 
 [lib]
 name = "skills_server"
