@@ -12,19 +12,19 @@ refuse a request, and log a warning, in these cases:
 | `X-Forwarded-Proto` is present and is not exactly `http` or `https` (a list such as `https,http` is refused) | `400` |
 | `Host` is not in `MCP_ALLOWED_HOSTS` | `403` |
 
-`scripts/deploy.sh` pins `allowed_hosts` to the Function URL host, which it reads from the Terraform
+`scripts/deploy.sh` pins `allowed_hosts` to the API host, which it reads from the Terraform
 state. The host does not exist before the first apply, so that deploy uses the default `*`. Deploy again
 to pin it. To accept other hosts, for example a custom domain, set the full list in
 `terraform.tfvars`. It overrides the value from the script:
 
 ```hcl
-allowed_hosts = "abc123.lambda-url.eu-west-1.on.aws,skills.example.com"
+allowed_hosts = "abc123.execute-api.eu-west-1.amazonaws.com,skills.example.com"
 ```
 
 A plain `terraform apply`, for example to rotate a secret, does not run the script. Without
 `allowed_hosts` in `terraform.tfvars` it sets `*` again until the next deploy.
 
-If the Function URL is recreated, its host changes and clients get `403`. Run `scripts/deploy.sh` again.
+If the API is recreated, its host changes and clients get `403`. Run `scripts/deploy.sh` again.
 
 ## Rotate the token
 

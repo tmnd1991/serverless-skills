@@ -147,7 +147,7 @@ variable "timeout" {
 }
 
 variable "reserved_concurrency" {
-  description = "Maximum concurrent Lambda executions. Requests above it get HTTP 429 from the Function URL. The account needs at least this much unreserved concurrency left."
+  description = "Maximum concurrent Lambda executions. Requests above it get HTTP 429 from the API Gateway. The account needs at least this much unreserved concurrency left."
   type        = number
   default     = 10
 }
@@ -161,18 +161,52 @@ variable "log_retention_days" {
 variable "allowed_hosts" {
   description = <<-EOT
     Value of MCP_ALLOWED_HOSTS: Host headers /mcp and the OAuth metadata accept,
-    comma-separated. "*" accepts any host (the Function URL hostname is only
-    known after the function exists). scripts/deploy.sh pins it to that host,
-    e.g. "abc123.lambda-url.eu-west-1.on.aws", unless it is set explicitly.
+    comma-separated. "*" accepts any host (the API hostname is only known after
+    the API exists). scripts/deploy.sh pins it to that host,
+    e.g. "abc123.execute-api.eu-west-1.amazonaws.com", unless it is set explicitly.
   EOT
   type        = string
   default     = "*"
 }
 
+variable "api_stage_name" {
+  description = "API Gateway stage name. On the default execute-api URL it is the first path segment of every URL: https://<id>.execute-api.<region>.amazonaws.com/<stage>/mcp."
+  type        = string
+  default     = "v1"
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9_-]+$", var.api_stage_name))
+    error_message = "api_stage_name may hold only letters, digits, - and _."
+  }
+}
+
+variable "api_rate_limit" {
+  description = "API Gateway steady-state requests per second, for all routes together."
+  type        = number
+  default     = 50
+}
+
+variable "api_burst_limit" {
+  description = "API Gateway burst of requests, for all routes together."
+  type        = number
+  default     = 100
+}
+
+variable "authorizer_cache_ttl_secs" {
+  description = "Seconds API Gateway caches the authorizer's answer per Authorization header, from 0 (no cache) to 3600. A removed role assignment stays effective that long."
+  type        = number
+  default     = 300
+
+  validation {
+    condition     = var.authorizer_cache_ttl_secs >= 0 && var.authorizer_cache_ttl_secs <= 3600 && floor(var.authorizer_cache_ttl_secs) == var.authorizer_cache_ttl_secs
+    error_message = "authorizer_cache_ttl_secs must be an integer from 0 to 3600."
+  }
+}
+
 variable "entra_tenant_id" {
   description = <<-EOT
     Entra ID: tenant GUID. Set all four entra_* variables to accept Entra
-    access tokens on /mcp in addition to the bearer token; leave all null to
+    access tokens on /mcp in addition to the bearer token (the authorizer checks both); leave all null to
     disable. The app registration is created outside Terraform
     (docs/documents/operations/entra-id.md).
   EOT

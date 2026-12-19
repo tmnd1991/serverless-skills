@@ -307,7 +307,7 @@
     const filterError = $("#b-filter-error");
     const preview = $("[data-preview]");
     const summary = $("[data-summary]");
-    const PLACEHOLDER_URL = "https://<url-id>.lambda-url.<region>.on.aws/mcp";
+    const PLACEHOLDER_URL = "https://<api-id>.execute-api.<region>.amazonaws.com/v1/mcp";
     const PLACEHOLDER_CLIENT = "<client app id>";
     const PORT = 33418;
 

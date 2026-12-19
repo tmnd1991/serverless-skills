@@ -1,11 +1,15 @@
 # Configuration
 
-The server reads its configuration from environment variables.
+The server and the authorizer read their configuration from environment variables. `/mcp` is
+authenticated by the API Gateway authorizer (`authorizer` binary), not by the server
+([ADR 0008](../architecture/adr/0008-authenticate-mcp-in-an-api-gateway-authorizer.md)).
 
 | Var | Default | Meaning |
 |---|---|---|
-| `MCP_BEARER_TOKEN` | unset | Static token that `/mcp` accepts (`Authorization: Bearer …`). Set it, the four `ENTRA_*` vars, or both. With neither, the server refuses to start and names both options. |
-| `ENTRA_TENANT_ID` | unset | Entra ID tenant GUID. The server derives the issuer, JWKS, authorize and token URLs from it. |
+| `MCP_BEARER_TOKEN` | unset | **Authorizer only.** Static token that `/mcp` accepts (`Authorization: Bearer …`). Set it, the four `ENTRA_*` vars, or both. With neither, the authorizer refuses to start and names both options. |
+| `MCP_AUTH_DISABLED` | unset | **Server only.** `1` serves `/mcp` with no authentication, for local use. It needs `MCP_ALLOWED_HOSTS` unset (loopback hosts), listens on `127.0.0.1` and is refused on Lambda. Without it the server starts only on Lambda (`AWS_LAMBDA_FUNCTION_NAME` set), behind the gateway. |
+| `MCP_BASE_PATH` | empty | **Server only.** Path that the gateway adds in front of every route, e.g. `/v1` (the API Gateway stage on the default URL). It becomes part of every URL the server advertises. Empty, or `/` and letters, digits, `-`, `_`, `/`, no trailing `/`. |
+| `ENTRA_TENANT_ID` | unset | Entra ID tenant GUID. The server and the authorizer derive the issuer, JWKS, authorize and token URLs from it. |
 | `ENTRA_CLIENT_ID` | unset | Client ID (GUID) of the API app registration. Tokens must have it as `aud`. |
 | `ENTRA_REQUIRED_ROLE` | unset | App role value that tokens must carry in `roles`, e.g. `Skills.Reader`. |
 | `ENTRA_SCOPE` | unset | Scope advertised to clients, e.g. `api://<client id>/skills.read`. The server also advertises `offline_access`, so clients get a refresh token. |
@@ -25,19 +29,22 @@ The server reads its configuration from environment variables.
 | `MCP_ALLOWED_HOSTS` | loopback | `Host` header allowlist for `/mcp` and the OAuth metadata. Unset means `localhost`/`127.0.0.1`/`::1`, `*` means any well-formed host, or give a comma-separated list. An entry without a port matches every port. See [Host allowlist](maintenance.md#host-allowlist). |
 | `RUST_LOG` | `info,rmcp=warn` | Log filter. Logs are JSON on stdout. |
 
-Set all four `ENTRA_*` vars or none. With only some set, the server refuses to start and names
+Set all four `ENTRA_*` vars or none. The server uses them for the OAuth routes, the authorizer
+for the token check. With only some set, either refuses to start and names
 the missing ones.
 
 ## Secrets on Lambda
 
-On Lambda, the launcher script `lambda/bootstrap` sets `MCP_BEARER_TOKEN` and `BUNDLE_SIGNING_KEY`. It
-reads them from Secrets Manager at cold start, then starts the server. Terraform sets the variables
-that the launcher reads. All four are required. The server does not read them.
+On Lambda, the launcher script `lambda/bootstrap` reads one secret from Secrets Manager at cold
+start, exports it and starts the binary named by `LAMBDA_BINARY`: `BUNDLE_SIGNING_KEY` for
+`skills-server` (the default), `MCP_BEARER_TOKEN` for `authorizer`. Terraform sets the variables
+that the launcher reads. Both are required for the binary in question. The binaries do not read them.
 
 | Var | Meaning |
 |---|---|
-| `MCP_BEARER_TOKEN_SECRET_ARN`, `MCP_BEARER_TOKEN_SECRET_VERSION` | ARN and version ID of the secret that holds `MCP_BEARER_TOKEN` |
-| `BUNDLE_SIGNING_KEY_SECRET_ARN`, `BUNDLE_SIGNING_KEY_SECRET_VERSION` | ARN and version ID of the secret that holds `BUNDLE_SIGNING_KEY` |
+| `LAMBDA_BINARY` | `skills-server` (default) or `authorizer`. Any other value stops the start. |
+| `MCP_BEARER_TOKEN_SECRET_ARN`, `MCP_BEARER_TOKEN_SECRET_VERSION` | Authorizer: ARN and version ID of the secret that holds `MCP_BEARER_TOKEN` |
+| `BUNDLE_SIGNING_KEY_SECRET_ARN`, `BUNDLE_SIGNING_KEY_SECRET_VERSION` | Server: ARN and version ID of the secret that holds `BUNDLE_SIGNING_KEY` |
 
 The secrets must be alphanumeric. If a variable is missing, or a secret cannot be read within 2 s, the
 launcher names it in the function log and the cold start fails.

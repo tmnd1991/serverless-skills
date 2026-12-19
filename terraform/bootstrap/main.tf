@@ -1,8 +1,8 @@
 # One-time setup, applied by hand with admin credentials: lets the Deploy
 # workflow (.github/workflows/deploy.yml) get AWS credentials through OIDC.
 #
-# The role updates what the main module already created. It cannot create or
-# delete resources, and it only reads IAM and the skills bucket configuration:
+# The role updates what the main module already created (both Lambda functions, which run
+# the same zip). It cannot create or delete resources, nor change the API, and it only reads IAM and the skills bucket configuration:
 # with IAM write access, a deploy could give itself any permission.
 
 data "aws_caller_identity" "current" {}
@@ -12,7 +12,11 @@ locals {
   function_arn  = "arn:aws:lambda:${var.region}:${local.account_id}:function:${var.function_name}"
   function_role = "arn:aws:iam::${local.account_id}:role/${var.function_name}-role"
   log_group_arn = "arn:aws:logs:${var.region}:${local.account_id}:log-group:/aws/lambda/${var.function_name}"
-  skills_bucket = coalesce(var.skills_bucket, "${var.function_name}-skills-${local.account_id}")
+  # The authorizer function of terraform/api.tf runs the same zip.
+  authorizer_arn      = "${local.function_arn}-authorizer"
+  authorizer_log_arn  = "${local.log_group_arn}-authorizer"
+  function_role_names = [local.function_role, "arn:aws:iam::${local.account_id}:role/${var.function_name}-authorizer-role"]
+  skills_bucket       = coalesce(var.skills_bucket, "${var.function_name}-skills-${local.account_id}")
   # Secret names in terraform/main.tf. Secrets Manager ends each ARN with "-" and six random characters.
   secret_arns = [
     for name in ["bearer-token", "bundle-signing-key"] :
@@ -76,13 +80,12 @@ data "aws_iam_policy_document" "deploy" {
       "lambda:List*",
       "lambda:UpdateFunctionCode",
       "lambda:UpdateFunctionConfiguration",
-      "lambda:UpdateFunctionUrlConfig",
       "lambda:PutFunctionConcurrency",
       "lambda:DeleteFunctionConcurrency",
       "lambda:TagResource",
       "lambda:UntagResource",
     ]
-    resources = [local.function_arn]
+    resources = [local.function_arn, local.authorizer_arn]
   }
   statement {
     sid       = "WebAdapterLayer"
@@ -97,12 +100,12 @@ data "aws_iam_policy_document" "deploy" {
       "iam:ListRolePolicies",
       "iam:ListAttachedRolePolicies",
     ]
-    resources = [local.function_role]
+    resources = local.function_role_names
   }
   statement {
     sid       = "FunctionRolePass"
     actions   = ["iam:PassRole"]
-    resources = [local.function_role]
+    resources = local.function_role_names
     condition {
       test     = "StringEquals"
       variable = "iam:PassedToService"
@@ -122,7 +125,16 @@ data "aws_iam_policy_document" "deploy" {
       "logs:TagResource",
       "logs:UntagResource",
     ]
-    resources = [local.log_group_arn, "${local.log_group_arn}:*"]
+    resources = [
+      local.log_group_arn, "${local.log_group_arn}:*",
+      local.authorizer_log_arn, "${local.authorizer_log_arn}:*",
+    ]
+  }
+  # What the Terraform refresh reads of the API. A change to the API needs admin credentials.
+  statement {
+    sid       = "ApiRead"
+    actions   = ["apigateway:GET"]
+    resources = ["arn:aws:apigateway:${var.region}::/restapis", "arn:aws:apigateway:${var.region}::/restapis/*"]
   }
   statement {
     sid = "SkillsBucketRead"

@@ -49,8 +49,11 @@ authorizer.
   protected by its signed URL.
 - **No bypass.** The Function URL and its two public permissions are removed. The Lambda
   accepts invocations only from the API's execution ARN.
-- **Domain.** The deployment uses the API's default `execute-api` URL first. A custom domain is
-  optional and out of scope. `base_url` and `MCP_ALLOWED_HOSTS` follow the new host.
+- **Domain.** The deployment uses the API's default `execute-api` URL first (decided with the
+  owner); a custom domain comes later. That URL has the stage as a path prefix, so the server
+  gets `MCP_BASE_PATH` (`/<stage>`), which is part of every URL it advertises. It also answers
+  the authorization-server metadata at `/.well-known/openid-configuration`, because RFC 8414
+  discovery for an issuer with a path looks outside the stage, where the gateway has no route.
 - **Static token.** Kept, in the authorizer, with the same Secrets Manager secret as today
   (ADR-0007). It stays optional there, as it is in the app now. Decided with the owner.
 - **Local development.** `cargo run` has no gateway, so the app has an `MCP_AUTH_DISABLED`
@@ -130,15 +133,23 @@ authorizer.
 
 ## Tasks
 
-- [ ] T1 — Spike on a scratch stack: REST API with a `REQUEST` authorizer that answers `401`, a gateway response with `WWW-Authenticate`, and LWA behind it. Check the three clients refresh. Write a fact under `docs/facts/aws-lambda/` and pick REST or HTTP API. — AC-2
-- [ ] T2 — Write the new ADR with `lab-architecture-decision-records` after the owner approves this plan (depends on T1).
-- [ ] T3 — Move `Entra::verify` and the token comparison into a library module and add `src/bin/authorizer.rs` with tests for allow, deny, missing role and JWKS outage (depends on T2). — AC-1, AC-3, AC-4
-- [ ] T4 — Remove `require_auth` and `Gate` from the app, add `MCP_AUTH_DISABLED`, log the gateway context, adapt the tests (depends on T3). — AC-5, AC-7
-- [ ] T5 — Terraform and build: API, authorizer function, permissions, gateway responses, throttling; remove the Function URL; update the deploy workflow (depends on T3). — AC-2, AC-6
-- [ ] T6 — Docs and ARCHITECTURE updates, fact update, then `scripts/check-full.sh` and a deployed check of AC-1 to AC-7 (depends on T4, T5).
+- [ ] T1 — Spike on a deployment: the authorizer's `401` with `WWW-Authenticate`, `*/*` binary
+  responses for `/bundle`, and the three clients' login, refresh and metadata discovery under the
+  stage prefix. Record facts under `docs/facts/aws-lambda/`. Needs AWS access. — AC-2, AC-7
+- [x] T2 — Write ADR-0008 (`docs/documents/architecture/adr/0008-...md`).
+- [x] T3 — Move the token check into `Authorizer` and add `src/bin/authorizer.rs` with tests for
+  allow, deny, missing role and JWKS outage. — AC-1, AC-3, AC-4
+- [x] T4 — Remove `require_auth` and `Gate` from the app, add the `MCP_AUTH_DISABLED` guard and
+  `MCP_BASE_PATH`, log the gateway context, adapt the tests. — AC-5, AC-7
+- [x] T5 — Terraform and build: API, authorizer function, permissions, gateway responses,
+  throttling; remove the Function URL; `build.sh`, `lambda/bootstrap`, `deploy.sh`, the deploy
+  role. Written; `terraform validate` could not run where this was written (the provider registry
+  was not reachable). — AC-2, AC-6
+- [x] T6 — Docs and ARCHITECTURE updates; `scripts/check-full.sh` where its tools exist.
+- [ ] T7 — Apply on AWS with admin credentials, then check AC-1 to AC-7 and update the facts.
 
 ## Out of scope
 
-- A custom domain, CloudFront and WAF.
+- A custom domain (a later step), CloudFront and WAF.
 - Managing Entra with Terraform (`azuread`) or switching to the `oauth21` endpoint (ADR-0004).
 - Changing the app role model or per-user skill filtering.

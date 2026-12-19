@@ -32,20 +32,23 @@ terraform apply
 
 Afterwards, `./scripts/deploy.sh` builds and applies in one step: add `--no-skills` in S3 mode,
 and put any `terraform apply` arguments after it. It never uploads skills to S3.
-It also pins `allowed_hosts` to the Function URL host, so run it once after the first apply
+It also pins `allowed_hosts` to the API host, so run it once after the first apply
 (see [Host allowlist](maintenance.md#host-allowlist)).
 
 Terraform zips `dist/` with `archive_file`. `source_code_hash` makes any change to the binary
 or the bundled skills redeploy the function.
 
 What gets created:
-- the Lambda function: `provided.al2023`, arm64, 256 MB, 10 s, with the LWA layer
-- an IAM role with `AWSLambdaBasicExecutionRole` and read access to the two secrets below
-- a log group with 90-day retention
-- a Function URL (`NONE`, `BUFFERED`) and the two resource-policy statements that a public
-  Function URL needs (`lambda:InvokeFunctionUrl` and `lambda:InvokeFunction` via the URL).
-  Terraform does not add these automatically the way the console does. Without them every
-  request gets a 403.
+- the server Lambda function: `provided.al2023`, arm64, 256 MB, 10 s, with the LWA layer, an IAM
+  role with `AWSLambdaBasicExecutionRole` and read access to the bundle signing key, and a log
+  group with 90-day retention
+- the authorizer function: the same zip run as `authorizer` (128 MB, 10 s, no LWA layer), with its
+  own role that reads only the bearer token, and its own log group
+- an API Gateway REST API on its default `execute-api` URL, with stage `v1` (`api_stage_name`).
+  `/mcp` goes through the authorizer, which the gateway caches for `authorizer_cache_ttl_secs`
+  (default 300). Every other route is open. Throttling is `api_rate_limit` and
+  `api_burst_limit`. The two Lambda permissions let only this API invoke the functions. There is
+  no Function URL. The URL is `terraform output api_url`; the stage is part of it.
 - two Secrets Manager secrets with random 48-character values: `<function_name>/bearer-token` and
   `<function_name>/bundle-signing-key`. They cost about $0.80 per month together. The function gets
   their ARNs and version IDs, and loads the values at cold start
@@ -64,8 +67,8 @@ export URL=$(terraform output -raw mcp_endpoint)
 export TOKEN=$(aws secretsmanager get-secret-value --secret-id "$(terraform output -raw bearer_token_secret)" --query SecretString --output text)
 call skills/list
 call resources/read '"uri":"skill://hello/SKILL.md",' skill://hello/SKILL.md
-curl -i "$(terraform output -raw function_url)healthz"
-curl "$(terraform output -raw function_url)version"   # git SHA the binary was built from
+curl -i "$(terraform output -raw api_url)healthz"
+curl "$(terraform output -raw api_url)version"   # git SHA the binary was built from
 ```
 
 Reading the token needs `secretsmanager:GetSecretValue`. Add `--region` if your AWS CLI default is not

@@ -41,8 +41,10 @@ locals {
 
 check "dist_built" {
   assert {
-    condition     = fileexists("${var.dist_dir}/bootstrap") && fileexists("${var.dist_dir}/skills-server")
-    error_message = "${var.dist_dir}/bootstrap or ${var.dist_dir}/skills-server not found: run scripts/build.sh first."
+    condition = alltrue([
+      for f in ["bootstrap", "skills-server", "authorizer"] : fileexists("${var.dist_dir}/${f}")
+    ])
+    error_message = "${var.dist_dir}/bootstrap, skills-server or authorizer not found: run scripts/build.sh first."
   }
 }
 
@@ -57,7 +59,8 @@ data "archive_file" "lambda" {
 # arguments never reach the state or a plan file. Each run generates new values,
 # but they are stored only when a secret version is created. To rotate, replace
 # the version: terraform apply -replace=aws_secretsmanager_secret_version.bearer
-# lambda/bootstrap reads only alphanumeric values. terraform/bootstrap/main.tf
+# lambda/bootstrap reads only alphanumeric values. The bearer token is read by the
+# authorizer function (api.tf), the signing key by the server. terraform/bootstrap/main.tf
 # repeats the secret names.
 
 ephemeral "random_password" "bearer" {
@@ -67,7 +70,7 @@ ephemeral "random_password" "bearer" {
 
 resource "aws_secretsmanager_secret" "bearer" {
   name                    = "${var.function_name}/bearer-token"
-  description             = "Static bearer token of /mcp."
+  description             = "Static bearer token of /mcp, checked by the API Gateway authorizer."
   recovery_window_in_days = 0 # a new value is as good as the old one
 }
 
@@ -119,11 +122,8 @@ resource "aws_iam_role_policy_attachment" "basic" {
 
 data "aws_iam_policy_document" "secrets_read" {
   statement {
-    actions = ["secretsmanager:GetSecretValue"]
-    resources = [
-      aws_secretsmanager_secret.bearer.arn,
-      aws_secretsmanager_secret.bundle_key.arn,
-    ]
+    actions   = ["secretsmanager:GetSecretValue"]
+    resources = [aws_secretsmanager_secret.bundle_key.arn]
   }
 }
 
@@ -219,15 +219,15 @@ resource "aws_lambda_function" "server" {
       AWS_LWA_PORT                 = "8080"
       PORT                         = "8080"
       AWS_LWA_READINESS_CHECK_PATH = "/healthz"
-      # lambda/bootstrap reads these versions and exports MCP_BEARER_TOKEN and
-      # BUNDLE_SIGNING_KEY. A new version replaces every warm instance.
-      MCP_BEARER_TOKEN_SECRET_ARN       = aws_secretsmanager_secret.bearer.arn
-      MCP_BEARER_TOKEN_SECRET_VERSION   = aws_secretsmanager_secret_version.bearer.version_id
+      # lambda/bootstrap reads this version and exports BUNDLE_SIGNING_KEY. A new
+      # version replaces every warm instance.
       BUNDLE_SIGNING_KEY_SECRET_ARN     = aws_secretsmanager_secret.bundle_key.arn
       BUNDLE_SIGNING_KEY_SECRET_VERSION = aws_secretsmanager_secret_version.bundle_key.version_id
       BUNDLE_URL_TTL_SECS               = tostring(var.bundle_url_ttl_secs)
       MCP_ALLOWED_HOSTS                 = var.allowed_hosts
-      RUST_LOG                          = var.log_level
+      # The API Gateway stage is part of every URL on the default execute-api host.
+      MCP_BASE_PATH = "/${var.api_stage_name}"
+      RUST_LOG      = var.log_level
     })
   }
 
@@ -242,30 +242,4 @@ resource "aws_lambda_function" "server" {
     aws_iam_role_policy.secrets_read,
     aws_cloudwatch_log_group.lambda,
   ]
-}
-
-# --- Function URL ---------------------------------------------------------------
-
-resource "aws_lambda_function_url" "server" {
-  function_name      = aws_lambda_function.server.function_name
-  authorization_type = "NONE" # protected by the bearer token in the app
-  invoke_mode        = "BUFFERED"
-}
-
-# Terraform (unlike the console) does not add the resource policy that a public
-# Function URL needs. AWS requires both permissions for authorization_type NONE.
-resource "aws_lambda_permission" "url_invoke_url" {
-  statement_id           = "FunctionURLAllowPublicAccess"
-  action                 = "lambda:InvokeFunctionUrl"
-  function_name          = aws_lambda_function.server.function_name
-  principal              = "*"
-  function_url_auth_type = "NONE"
-}
-
-resource "aws_lambda_permission" "url_invoke_function" {
-  statement_id             = "FunctionURLAllowInvokeAction"
-  action                   = "lambda:InvokeFunction"
-  function_name            = aws_lambda_function.server.function_name
-  principal                = "*"
-  invoked_via_function_url = true
 }

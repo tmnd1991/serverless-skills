@@ -96,23 +96,24 @@ Then connect the client: see [Connect a client](../usage/connect-a-client.md#wit
 
 ## How `/mcp` checks a token
 
+The API Gateway authorizer does this, before the server runs. The server only logs the caller.
+
 - A token equal to the static token (constant-time compare) passes.
 - Otherwise the token must be an RS256 JWT signed by a key from the tenant JWKS, with exact
   `iss` and `aud`, valid `exp` and `nbf` (60 s leeway), and the required role in `roles`.
-- No token or an invalid token gives `401`. With Entra configured, `WWW-Authenticate` adds
-  `resource_metadata="<base>/.well-known/oauth-protected-resource/mcp"`.
+- No token or an invalid token gives `401`. The gateway response adds
+  `WWW-Authenticate: Bearer resource_metadata="<api url>/.well-known/oauth-protected-resource/mcp"`.
 - A valid token without the role gives `403` with `error="insufficient_scope"`.
-- Behind the Function URL, clients receive `WWW-Authenticate` as
-  `x-amzn-Remapped-www-authenticate`. They discover the login through the `/.well-known` routes
-  instead. Read that header when you debug a `401` or `403` with `curl`
-  ([fact](../../facts/aws-lambda/function-url-remaps-www-authenticate-header.md)).
-- The server fetches the JWKS on the first Entra token and caches the keys per instance.
+- The gateway caches the answer per `Authorization` header for `authorizer_cache_ttl_secs`
+  (default 300): a removed role assignment keeps working that long.
+- The authorizer fetches the JWKS on the first Entra token and caches the keys per instance.
 - A token with a cached `kid` never waits for a fetch.
 - An unknown `kid` causes a refetch. Only one fetch runs at a time. Waiting requests reuse its result.
 - A successful refetch starts a 5-minute wait: unknown `kid`s get `401`. The first successful
   fetch starts no wait.
 - A failed fetch keeps the cached keys and logs a warning. It starts a 30 s wait: uncached `kid`s
-  get `503`.
-- `<base>` is `X-Forwarded-Proto` (default `http`) plus `://` plus the `Host` header. A malformed value
-  gives `400` and a host outside `MCP_ALLOWED_HOSTS` gives `403`, before authentication
+  make the authorizer fail, and the gateway answers `500`.
+- `<base>` is `X-Forwarded-Proto` (default `http`) plus `://` plus the `Host` header plus `MCP_BASE_PATH`
+  (the stage, e.g. `/v1`). In the server a malformed value
+  gives `400` and a host outside `MCP_ALLOWED_HOSTS` gives `403`
   ([Host allowlist](maintenance.md#host-allowlist)).

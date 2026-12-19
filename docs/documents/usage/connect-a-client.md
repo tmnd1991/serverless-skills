@@ -11,7 +11,7 @@ or remove `?skills=` to choose which skills the project sees:
   "mcpServers": {
     "skills": {
       "type": "http",
-      "url": "https://<url-id>.lambda-url.<region>.on.aws/mcp?skills=git-*,aws-*,!aws-legacy",
+      "url": "https://<api-id>.execute-api.<region>.amazonaws.com/v1/mcp?skills=git-*,aws-*,!aws-legacy",
       "headers": {
         "Authorization": "Bearer ${SKILLS_MCP_TOKEN}"
       }
@@ -52,7 +52,7 @@ file works in both clients:
   "mcpServers": {
     "skills": {
       "type": "http",
-      "url": "https://<url-id>.lambda-url.<region>.on.aws/mcp",
+      "url": "https://<api-id>.execute-api.<region>.amazonaws.com/v1/mcp",
       "oauth": {
         "clientId": "<client app id>",
         "callbackPort": 33418

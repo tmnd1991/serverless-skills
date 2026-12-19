@@ -103,10 +103,10 @@ impl Run {
     }
 }
 
-/// A Lambda task root whose `skills-server` writes its environment to `env`.
-fn task_root() -> TempDir {
+/// A Lambda task root whose `binary` writes its environment to `env`.
+fn task_root(binary: &str) -> TempDir {
     let root = tempfile::tempdir().unwrap();
-    let server = root.path().join("skills-server");
+    let server = root.path().join(binary);
     fs::write(
         &server,
         "#!/bin/bash\n{ env; echo \"STUB_PID=$$\"; } > \"$LAMBDA_TASK_ROOT/env\"\n",
@@ -117,6 +117,15 @@ fn task_root() -> TempDir {
 }
 
 async fn run(key: KeyAnswer, unset: Option<&'static str>) -> Run {
+    run_binary(None, key, unset).await
+}
+
+/// `binary` is `LAMBDA_BINARY`; `None` leaves it unset, as for the server.
+async fn run_binary(
+    binary: Option<&'static str>,
+    key: KeyAnswer,
+    unset: Option<&'static str>,
+) -> Run {
     let fake = Fake {
         key,
         requests: Arc::default(),
@@ -128,7 +137,7 @@ async fn run(key: KeyAnswer, unset: Option<&'static str>) -> Run {
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
-    let root = task_root();
+    let root = task_root(binary.unwrap_or("skills-server"));
     let mut script = Command::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("lambda/bootstrap"));
     script
         .env("LAMBDA_TASK_ROOT", root.path())
@@ -141,6 +150,9 @@ async fn run(key: KeyAnswer, unset: Option<&'static str>) -> Run {
         .env("MCP_BEARER_TOKEN_SECRET_VERSION", "token-v1")
         .env("BUNDLE_SIGNING_KEY_SECRET_ARN", KEY_ARN)
         .env("BUNDLE_SIGNING_KEY_SECRET_VERSION", "key-v1");
+    if let Some(binary) = binary {
+        script.env("LAMBDA_BINARY", binary);
+    }
     if let Some(name) = unset {
         script.env_remove(name);
     }
@@ -162,24 +174,20 @@ async fn run(key: KeyAnswer, unset: Option<&'static str>) -> Run {
 }
 
 #[tokio::test]
-async fn server_gets_both_secrets_at_the_configured_versions() {
+async fn server_gets_only_the_signing_key_at_the_configured_version() {
     let run = run(KeyAnswer::Value(KEY), None).await;
     assert!(run.output.status.success(), "{}", run.stderr());
     let env = run.server_env.as_deref().unwrap();
     let has = |line: String| env.lines().any(|l| l == line);
-    assert!(has(format!("MCP_BEARER_TOKEN={TOKEN}")));
     assert!(has(format!("BUNDLE_SIGNING_KEY={KEY}")));
+    assert!(!env.contains("MCP_BEARER_TOKEN="), "{env}");
     // The server replaced the script, so it gets the signals Lambda sends.
     assert!(has(format!("STUB_PID={}", run.pid)));
 
-    let mut bodies: Vec<Value> = run.requests.iter().map(|r| r.body.clone()).collect();
-    bodies.sort_by_key(|b| b["VersionId"].to_string());
+    let bodies: Vec<Value> = run.requests.iter().map(|r| r.body.clone()).collect();
     assert_eq!(
         bodies,
-        [
-            json!({"SecretId": KEY_ARN, "VersionId": "key-v1"}),
-            json!({"SecretId": TOKEN_ARN, "VersionId": "token-v1"}),
-        ]
+        [json!({"SecretId": KEY_ARN, "VersionId": "key-v1"})]
     );
     for request in &run.requests {
         let header = |name| request.headers[name].to_str().unwrap();
@@ -191,6 +199,31 @@ async fn server_gets_both_secrets_at_the_configured_versions() {
         assert!(auth.contains("/eu-west-1/secretsmanager/aws4_request"));
     }
     run.assert_no_leak();
+}
+
+#[tokio::test]
+async fn authorizer_gets_only_the_bearer_token() {
+    let run = run_binary(Some("authorizer"), KeyAnswer::Value(KEY), None).await;
+    assert!(run.output.status.success(), "{}", run.stderr());
+    let env = run.server_env.as_deref().unwrap();
+    assert!(
+        env.lines()
+            .any(|l| l == format!("MCP_BEARER_TOKEN={TOKEN}"))
+    );
+    assert!(!env.contains("BUNDLE_SIGNING_KEY="), "{env}");
+    let bodies: Vec<Value> = run.requests.iter().map(|r| r.body.clone()).collect();
+    assert_eq!(
+        bodies,
+        [json!({"SecretId": TOKEN_ARN, "VersionId": "token-v1"})]
+    );
+    run.assert_no_leak();
+}
+
+#[tokio::test]
+async fn unknown_binary_does_not_start() {
+    let run = run_binary(Some("other"), KeyAnswer::Value(KEY), None).await;
+    run.assert_not_started("unknown LAMBDA_BINARY: other");
+    assert!(run.requests.is_empty());
 }
 
 #[tokio::test]
@@ -218,13 +251,13 @@ async fn secret_that_never_answers_does_not_hang_the_start() {
 
 #[tokio::test]
 async fn missing_variable_stops_the_start_and_is_named() {
-    for name in [
-        "MCP_BEARER_TOKEN_SECRET_ARN",
-        "MCP_BEARER_TOKEN_SECRET_VERSION",
-        "BUNDLE_SIGNING_KEY_SECRET_ARN",
-        "BUNDLE_SIGNING_KEY_SECRET_VERSION",
+    for (binary, name) in [
+        (None, "BUNDLE_SIGNING_KEY_SECRET_ARN"),
+        (None, "BUNDLE_SIGNING_KEY_SECRET_VERSION"),
+        (Some("authorizer"), "MCP_BEARER_TOKEN_SECRET_ARN"),
+        (Some("authorizer"), "MCP_BEARER_TOKEN_SECRET_VERSION"),
     ] {
-        let run = run(KeyAnswer::Value(KEY), Some(name)).await;
+        let run = run_binary(binary, KeyAnswer::Value(KEY), Some(name)).await;
         run.assert_not_started(name);
         assert!(run.requests.is_empty());
     }

@@ -1,11 +1,11 @@
-output "function_url" {
-  description = "Base Function URL. The MCP endpoint is <function_url>mcp."
-  value       = aws_lambda_function_url.server.function_url
+output "api_url" {
+  description = "Base URL of the API, with the stage and a trailing slash. The MCP endpoint is <api_url>mcp."
+  value       = "${local.api_base_url}/"
 }
 
 output "mcp_endpoint" {
   description = "Full MCP endpoint URL."
-  value       = "${trimsuffix(aws_lambda_function_url.server.function_url, "/")}/mcp"
+  value       = "${local.api_base_url}/mcp"
 }
 
 output "bearer_token_secret" {
@@ -15,6 +15,10 @@ output "bearer_token_secret" {
 
 output "function_name" {
   value = aws_lambda_function.server.function_name
+}
+
+output "authorizer_function_name" {
+  value = aws_lambda_function.authorizer.function_name
 }
 
 output "lwa_layer_arn" {

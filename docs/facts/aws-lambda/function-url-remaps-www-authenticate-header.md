@@ -5,6 +5,10 @@ type: gotcha
 verified: 2026-11-29
 ---
 
+> Since 2026-12-19 the deployment uses an API Gateway REST API (ADR 0008), not a Function URL. This
+> fact describes the Function URL only. Whether API Gateway passes `WWW-Authenticate` on its
+> `401` gateway response is still to be checked on a deployment (ARCHITECTURE R13).
+
 ## The fact
 
 Behind a Lambda Function URL (`BUFFERED`, auth `NONE`, Lambda Web Adapter), the server's

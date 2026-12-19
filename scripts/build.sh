@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Build the Lambda artifact: dist/bootstrap (launcher) + dist/skills-server + dist/skills/.
+# Build the Lambda artifact: dist/bootstrap (launcher) + dist/skills-server + dist/authorizer
+# (the API Gateway authorizer) + dist/skills/.
 # Pass --no-skills to leave skills out (S3 mode: see docs/documents/operations/skills-from-s3.md).
 # Tools (cargo-lambda, Zig, rustup) come from shell.nix: the script re-runs
 # itself inside nix-shell unless it is already in one.
@@ -18,15 +19,17 @@ if [[ -z "${GIT_SHA:-}" ]]; then
   export GIT_SHA
 fi
 [[ -n "${IN_NIX_SHELL:-}" ]] || exec nix-shell --pure --keep GIT_SHA --run "$PWD/scripts/build.sh $*"
-BIN=skills-server
 
-cargo lambda build --release --arm64 --bin "$BIN"
+cargo lambda build --release --arm64 --bin skills-server --bin authorizer
 
 rm -rf dist
 mkdir -p dist
 cp lambda/bootstrap dist/bootstrap
-cp "target/lambda/$BIN/bootstrap" "dist/$BIN"
-chmod 755 dist/bootstrap "dist/$BIN"
+for bin in skills-server authorizer; do
+  cp "target/lambda/$bin/bootstrap" "dist/$bin"
+  chmod 755 "dist/$bin"
+done
+chmod 755 dist/bootstrap
 if [[ $BUNDLE_SKILLS == 1 ]]; then cp -R skills dist/skills; fi
 
 echo "dist/ ready ($GIT_SHA):"

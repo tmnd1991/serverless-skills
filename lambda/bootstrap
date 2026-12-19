@@ -1,11 +1,22 @@
 #!/bin/bash
-# Lambda entry point: reads the bearer token and the bundle signing key from
-# Secrets Manager, exports them and becomes the server. The server itself knows
-# nothing about Secrets Manager.
+# Lambda entry point: reads the one secret that the binary needs from Secrets
+# Manager, exports it and becomes that binary. The binaries know nothing about
+# Secrets Manager.
+#   LAMBDA_BINARY=skills-server (default): BUNDLE_SIGNING_KEY, the /bundle URL signing key.
+#   LAMBDA_BINARY=authorizer: MCP_BEARER_TOKEN, the static token of the API Gateway authorizer.
 set -euo pipefail
 
-: "${MCP_BEARER_TOKEN_SECRET_ARN:?}" "${MCP_BEARER_TOKEN_SECRET_VERSION:?}"
-: "${BUNDLE_SIGNING_KEY_SECRET_ARN:?}" "${BUNDLE_SIGNING_KEY_SECRET_VERSION:?}"
+BINARY=${LAMBDA_BINARY:-skills-server}
+case $BINARY in
+  skills-server) NAME=BUNDLE_SIGNING_KEY ;;
+  authorizer) NAME=MCP_BEARER_TOKEN ;;
+  *) echo "unknown LAMBDA_BINARY: $BINARY" >&2; exit 1 ;;
+esac
+ARN_VAR=${NAME}_SECRET_ARN
+VERSION_VAR=${NAME}_SECRET_VERSION
+for var in "$ARN_VAR" "$VERSION_VAR"; do
+  [[ -n ${!var:-} ]] || { echo "$var must be set" >&2; exit 1; }
+done
 ENDPOINT=${AWS_ENDPOINT_URL_SECRETS_MANAGER:-https://secretsmanager.$AWS_REGION.amazonaws.com}
 
 fetch() { # $1=variable to print as NAME=value  $2=secret ARN  $3=version ID
@@ -29,14 +40,8 @@ fetch() { # $1=variable to print as NAME=value  $2=secret ARN  $3=version ID
   return 1
 }
 
-# Both at once, through one pipe. No <(...): Lambda has no /dev/fd.
-secrets=$(
-  fetch MCP_BEARER_TOKEN "$MCP_BEARER_TOKEN_SECRET_ARN" "$MCP_BEARER_TOKEN_SECRET_VERSION" &
-  token=$!
-  fetch BUNDLE_SIGNING_KEY "$BUNDLE_SIGNING_KEY_SECRET_ARN" "$BUNDLE_SIGNING_KEY_SECRET_VERSION" &
-  wait "$token" && wait $!
-)
-# Unquoted on purpose: one NAME=value per line, and the values are alphanumeric.
+secrets=$(fetch "$NAME" "${!ARN_VAR}" "${!VERSION_VAR}")
+# Unquoted on purpose: one NAME=value line, and the value is alphanumeric.
 export $secrets
 
-exec "$LAMBDA_TASK_ROOT/skills-server"
+exec "$LAMBDA_TASK_ROOT/$BINARY"
