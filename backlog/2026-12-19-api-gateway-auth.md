@@ -51,12 +51,12 @@ authorizer.
   accepts invocations only from the API's execution ARN.
 - **Domain.** The deployment uses the API's default `execute-api` URL first. A custom domain is
   optional and out of scope. `base_url` and `MCP_ALLOWED_HOSTS` follow the new host.
-- **Static token.** Kept in the authorizer, with the same Secrets Manager secret as today
-  (ADR-0007). It is optional there, as it is in the app now. **Open question for the owner:**
-  keep it, or drop it for deployed environments.
-- **Local development.** `cargo run` has no gateway. The app keeps an opt-in
-  `MCP_AUTH_DISABLED` mode that binds loopback only, and the docs describe running the
-  authorizer logic through the tests. **Open question:** or keep a thin local auth middleware.
+- **Static token.** Kept, in the authorizer, with the same Secrets Manager secret as today
+  (ADR-0007). It stays optional there, as it is in the app now. Decided with the owner.
+- **Local development.** `cargo run` has no gateway, so the app has an `MCP_AUTH_DISABLED`
+  mode. It starts only when the server binds to loopback and `MCP_ALLOWED_HOSTS` is not `*`,
+  and it logs a warning. The authorizer logic is covered by its unit tests. Decided with the
+  owner.
 - **Identity in the app.** The gateway context reaches the app in the `x-amzn-request-context`
   header that Lambda Web Adapter adds. The app logs `sub` and `caller` per request. It does no
   validation.
