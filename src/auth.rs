@@ -1,21 +1,12 @@
-//! Authentication for `/mcp`: static bearer token, Entra ID access token, or both.
+//! The decision behind the API Gateway Lambda authorizer: static bearer token,
+//! Entra ID access token, or both. The `/mcp` request path has no auth code; the
+//! gateway runs this before the Lambda does.
 
 use std::{fmt, sync::Arc};
 
-use axum::{
-    Extension,
-    extract::{Request, State},
-    http::{HeaderValue, StatusCode, header},
-    middleware::Next,
-    response::{IntoResponse, Response},
-};
 use subtle::ConstantTimeEq;
 
-use crate::{
-    entra::{Entra, EntraConfig, EntraUser, Verdict},
-    http::BaseUrl,
-    oauth,
-};
+use crate::entra::{Entra, EntraConfig, EntraUser, Verdict};
 
 /// A non-empty bearer token. `Debug` redacts it, so it never reaches the logs.
 #[derive(Clone)]
@@ -35,130 +26,76 @@ impl fmt::Debug for BearerToken {
     }
 }
 
-/// How clients authenticate to `/mcp`. At least one mechanism is required.
-#[derive(Debug, Clone)]
-pub enum Auth {
-    /// Static bearer token only.
-    Static(BearerToken),
-    /// Entra ID access tokens only.
-    Entra(EntraConfig),
-    /// Either a static bearer token or an Entra ID access token.
-    Both {
-        /// Static bearer token.
-        token: BearerToken,
-        /// Entra ID settings.
-        entra: EntraConfig,
-    },
-}
-
-/// Who passed [`require_auth`], stored in the request extensions.
-#[derive(Debug, Clone)]
-pub(crate) enum Caller {
+/// Who passed the authorizer, as the gateway hands it to the app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Identity {
     /// Presented the static bearer token.
     Static,
     /// Presented a valid Entra token.
     Entra(EntraUser),
 }
 
-/// [`Auth`] with the Entra validator built.
-pub(crate) enum Gate {
-    Static(BearerToken),
-    Entra(Arc<Entra>),
-    Both {
-        token: BearerToken,
-        entra: Arc<Entra>,
-    },
+/// What to do with one request.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Decision {
+    /// Let the request through.
+    Allow(Identity),
+    /// No usable credential: the gateway answers `401`.
+    Unauthorized,
+    /// A valid Entra token without the required role: the gateway answers `403`.
+    Forbidden,
+    /// The Entra signing keys could not be fetched.
+    Unavailable,
 }
 
-impl Gate {
-    pub(crate) fn new(auth: Auth) -> anyhow::Result<Self> {
-        Ok(match auth {
-            Auth::Static(token) => Self::Static(token),
-            Auth::Entra(config) => Self::Entra(Arc::new(Entra::new(config)?)),
-            Auth::Both { token, entra } => Self::Both {
-                token,
-                entra: Arc::new(Entra::new(entra)?),
-            },
+/// Decides on the `Authorization` header of a request. At least one mechanism
+/// is required.
+pub struct Authorizer {
+    token: Option<BearerToken>,
+    entra: Option<Entra>,
+}
+
+impl Authorizer {
+    /// Build it from the optional static token and the optional Entra settings.
+    pub fn new(token: Option<BearerToken>, entra: Option<EntraConfig>) -> anyhow::Result<Self> {
+        anyhow::ensure!(
+            token.is_some() || entra.is_some(),
+            "no auth configured: set MCP_BEARER_TOKEN, or all of {}",
+            EntraConfig::VARS.join(", ")
+        );
+        Ok(Self {
+            token,
+            entra: entra.map(Entra::new).transpose()?,
         })
     }
 
-    fn token(&self) -> Option<&BearerToken> {
-        match self {
-            Self::Static(token) | Self::Both { token, .. } => Some(token),
-            Self::Entra(_) => None,
-        }
-    }
-
-    pub(crate) fn entra(&self) -> Option<&Arc<Entra>> {
-        match self {
-            Self::Entra(entra) | Self::Both { entra, .. } => Some(entra),
-            Self::Static(_) => None,
-        }
-    }
-}
-
-/// Middleware: accept the static token, else a valid Entra token with the role.
-pub(crate) async fn require_auth(
-    State(gate): State<Arc<Gate>>,
-    Extension(base): Extension<BaseUrl>,
-    mut req: Request,
-    next: Next,
-) -> Response {
-    let presented = req
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| {
+    /// Check an `Authorization` header value: the static token first, else a
+    /// valid Entra token with the role.
+    pub async fn decide(&self, authorization: Option<&str>) -> Decision {
+        let presented = authorization.and_then(|v| {
             let (scheme, rest) = v.split_once(' ')?;
-            scheme
-                .eq_ignore_ascii_case("bearer")
-                .then(|| rest.trim().to_owned())
+            scheme.eq_ignore_ascii_case("bearer").then(|| rest.trim())
         });
-
-    // `ct_eq` on slices of different length returns false without leaking
-    // the position of the first differing byte.
-    if let (Some(p), Some(token)) = (&presented, gate.token())
-        && bool::from(p.as_bytes().ct_eq(&token.0))
-    {
-        req.extensions_mut().insert(Caller::Static);
-        return next.run(req).await;
-    }
-    let Some(entra) = gate.entra() else {
-        return challenge(StatusCode::UNAUTHORIZED, HeaderValue::from_static("Bearer"));
-    };
-    let Some(p) = presented else {
-        return unauthorized(&base);
-    };
-    match entra.verify(&p).await {
-        Verdict::Valid(user) => {
-            req.extensions_mut().insert(Caller::Entra(user));
-            next.run(req).await
+        let Some(presented) = presented else {
+            return Decision::Unauthorized;
+        };
+        // `ct_eq` on slices of different length returns false without leaking
+        // the position of the first differing byte.
+        if let Some(token) = &self.token
+            && bool::from(presented.as_bytes().ct_eq(&token.0))
+        {
+            return Decision::Allow(Identity::Static);
         }
-        Verdict::MissingRole => challenge(
-            StatusCode::FORBIDDEN,
-            HeaderValue::from_static("Bearer error=\"insufficient_scope\""),
-        ),
-        Verdict::Invalid => unauthorized(&base),
-        Verdict::Unavailable => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        let Some(entra) = &self.entra else {
+            return Decision::Unauthorized;
+        };
+        match entra.verify(presented).await {
+            Verdict::Valid(user) => Decision::Allow(Identity::Entra(user)),
+            Verdict::MissingRole => Decision::Forbidden,
+            Verdict::Invalid => Decision::Unauthorized,
+            Verdict::Unavailable => Decision::Unavailable,
+        }
     }
-}
-
-/// `401` that points Entra clients to the Protected Resource Metadata.
-fn unauthorized(base: &BaseUrl) -> Response {
-    let url = oauth::resource_metadata_url(base);
-    let value = HeaderValue::try_from(format!("Bearer resource_metadata=\"{url}\""))
-        .expect("a base URL is plain ASCII");
-    challenge(StatusCode::UNAUTHORIZED, value)
-}
-
-fn challenge(status: StatusCode, www_authenticate: HeaderValue) -> Response {
-    let message = status.canonical_reason().unwrap_or_default().to_lowercase();
-    (
-        status,
-        [(header::WWW_AUTHENTICATE, www_authenticate)],
-        message,
-    )
-        .into_response()
 }
 
 #[cfg(test)]
@@ -174,5 +111,34 @@ mod tests {
     fn debug_redacts_the_token() {
         let token = BearerToken::new("s3cret".into()).unwrap();
         assert_eq!(format!("{token:?}"), "BearerToken([REDACTED])");
+    }
+
+    #[test]
+    fn no_mechanism_names_both_options() {
+        let err = Authorizer::new(None, None).err().unwrap().to_string();
+        assert!(err.contains("MCP_BEARER_TOKEN"), "{err}");
+        assert!(err.contains("ENTRA_TENANT_ID"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn static_token_is_checked_without_entra() {
+        let token = BearerToken::new("t0ken".into()).unwrap();
+        let auth = Authorizer::new(Some(token), None).unwrap();
+        assert_eq!(
+            auth.decide(Some("Bearer t0ken")).await,
+            Decision::Allow(Identity::Static)
+        );
+        assert_eq!(
+            auth.decide(Some("bearer  t0ken ")).await,
+            Decision::Allow(Identity::Static)
+        );
+        for bad in [
+            None,
+            Some("Bearer nope"),
+            Some("t0ken"),
+            Some("Basic t0ken"),
+        ] {
+            assert_eq!(auth.decide(bad).await, Decision::Unauthorized, "{bad:?}");
+        }
     }
 }

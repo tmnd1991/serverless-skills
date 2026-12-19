@@ -1,4 +1,5 @@
-//! Entra ID access-token validation for `/mcp`.
+//! Entra ID settings and access-token validation. The token check runs in the
+//! API Gateway Lambda authorizer; the app uses only the settings.
 
 use std::{
     collections::HashMap,
@@ -19,7 +20,7 @@ const LEEWAY_SECS: u64 = 60;
 /// Timeout of the outgoing calls to Entra (JWKS and token forwarding).
 const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Entra ID settings. `main.rs` derives the URLs from the tenant ID.
+/// Entra ID settings, derived from the tenant ID by [`EntraConfig::from_env`].
 #[derive(Debug, Clone)]
 pub struct EntraConfig {
     /// Expected `iss`, e.g. `https://login.microsoftonline.com/<tid>/v2.0`.
@@ -39,6 +40,51 @@ pub struct EntraConfig {
     pub scope: String,
 }
 
+const LOGIN_URL: &str = "https://login.microsoftonline.com";
+
+impl EntraConfig {
+    /// The environment variables that configure Entra. Set all or none.
+    pub const VARS: [&'static str; 4] = [
+        "ENTRA_TENANT_ID",
+        "ENTRA_CLIENT_ID",
+        "ENTRA_REQUIRED_ROLE",
+        "ENTRA_SCOPE",
+    ];
+
+    /// Read [`EntraConfig::VARS`] via `var`: `None` when none is set, an error
+    /// when only some are.
+    pub fn from_env(var: impl Fn(&str) -> Option<String>) -> anyhow::Result<Option<Self>> {
+        let values = Self::VARS.map(var);
+        if values.iter().all(Option::is_none) {
+            return Ok(None);
+        }
+        let [
+            Some(tenant),
+            Some(client_id),
+            Some(required_role),
+            Some(scope),
+        ] = values.clone()
+        else {
+            let missing: Vec<&str> = Self::VARS
+                .iter()
+                .zip(&values)
+                .filter_map(|(name, value)| value.is_none().then_some(*name))
+                .collect();
+            anyhow::bail!("incomplete Entra config, missing: {}", missing.join(", "));
+        };
+        let tenant = tenant.trim();
+        Ok(Some(Self {
+            issuer: format!("{LOGIN_URL}/{tenant}/v2.0"),
+            jwks_url: format!("{LOGIN_URL}/{tenant}/discovery/v2.0/keys"),
+            authorize_url: format!("{LOGIN_URL}/{tenant}/oauth2/v2.0/authorize"),
+            token_url: format!("{LOGIN_URL}/{tenant}/oauth2/v2.0/token"),
+            client_id: client_id.trim().into(),
+            required_role: required_role.trim().into(),
+            scope: scope.trim().into(),
+        }))
+    }
+}
+
 /// The outcome of checking one bearer token.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Verdict {
@@ -51,11 +97,11 @@ pub(crate) enum Verdict {
 
 /// Who a valid Entra token belongs to, for the usage logs.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct EntraUser {
+pub struct EntraUser {
     /// The `oid` claim: the user's stable object ID.
-    pub(crate) oid: Option<String>,
+    pub oid: Option<String>,
     /// The `preferred_username` claim, usually the email.
-    pub(crate) username: Option<String>,
+    pub username: Option<String>,
 }
 
 /// Validates Entra tokens against keys fetched lazily from the JWKS URL.
@@ -282,6 +328,51 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+
+    fn env(vars: &[(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
+        let vars = vars.to_vec();
+        move |name| {
+            vars.iter()
+                .find(|(k, _)| *k == name)
+                .map(|(_, v)| (*v).to_owned())
+        }
+    }
+
+    #[test]
+    fn no_entra_vars_means_no_entra() {
+        assert!(EntraConfig::from_env(env(&[])).unwrap().is_none());
+    }
+
+    #[test]
+    fn partial_entra_config_names_the_missing_vars() {
+        let err = EntraConfig::from_env(env(&[("ENTRA_TENANT_ID", "tid")]))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("ENTRA_CLIENT_ID"), "{err}");
+        assert!(!err.contains("ENTRA_TENANT_ID"), "{err}");
+    }
+
+    #[test]
+    fn entra_urls_are_derived_from_the_tenant() {
+        let entra = EntraConfig::from_env(env(&[
+            ("ENTRA_TENANT_ID", "tid"),
+            ("ENTRA_CLIENT_ID", "cid"),
+            ("ENTRA_REQUIRED_ROLE", "Skills.Reader"),
+            ("ENTRA_SCOPE", "api://cid/skills.read"),
+        ]))
+        .unwrap()
+        .unwrap();
+        assert_eq!(entra.issuer, "https://login.microsoftonline.com/tid/v2.0");
+        assert_eq!(
+            entra.jwks_url,
+            "https://login.microsoftonline.com/tid/discovery/v2.0/keys"
+        );
+        assert_eq!(
+            entra.token_url,
+            "https://login.microsoftonline.com/tid/oauth2/v2.0/token"
+        );
+        assert_eq!(entra.client_id, "cid");
+    }
 
     const KEY1_PEM: &[u8] = include_bytes!("../tests/fixtures/entra/key1.pem");
     const KEY2_PEM: &[u8] = include_bytes!("../tests/fixtures/entra/key2.pem");

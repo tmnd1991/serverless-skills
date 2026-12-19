@@ -20,9 +20,8 @@ use hmac::{Hmac, KeyInit, Mac};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use skills_server::{
-    AllowedHosts, AppConfig, ArchiveConfig, Auth, BearerToken, BoxFuture, BundleConfig, Catalog,
-    Fetched, RefreshConfig, Refresher, SigningKey, SkillSource, build_router, load_catalog,
-    load_catalogs,
+    AllowedHosts, AppConfig, ArchiveConfig, BoxFuture, BundleConfig, Catalog, Fetched,
+    RefreshConfig, Refresher, SigningKey, SkillSource, build_router, load_catalog, load_catalogs,
 };
 
 const TOKEN: &str = "test-token-123";
@@ -49,8 +48,9 @@ async fn spawn_allowing(
     let app = build_router(
         skills,
         AppConfig {
-            auth: Auth::Static(BearerToken::new(TOKEN.into()).unwrap()),
+            entra: None,
             allowed_hosts,
+            base_path: String::new(),
             bundle: BundleConfig {
                 key: SigningKey::new(KEY.into()).unwrap(),
                 ttl_secs: NonZeroU64::new(300).unwrap(),

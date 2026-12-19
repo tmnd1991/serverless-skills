@@ -13,7 +13,7 @@ use axum::{
 
 use crate::AllowedHosts;
 
-/// `<scheme>://<host>` as the client sees this server. It needs no escaping in
+/// `<scheme>://<host><base path>` as the client sees this server. It needs no escaping in
 /// a URL, a quoted header value or a double-quoted shell string.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct BaseUrl(String);
@@ -27,7 +27,7 @@ impl fmt::Display for BaseUrl {
 impl BaseUrl {
     /// The error is the status rmcp uses for the same `Host`: `400` when a header
     /// is malformed, `403` when the host is not allowed.
-    fn from_headers(headers: &HeaderMap, allowed: &AllowedHosts) -> Result<Self, StatusCode> {
+    fn from_headers(headers: &HeaderMap, public: &PublicUrl) -> Result<Self, StatusCode> {
         let scheme = match headers.get("x-forwarded-proto").map(|v| v.as_bytes()) {
             None | Some(b"http") => "http",
             Some(b"https") => "https",
@@ -38,10 +38,39 @@ impl BaseUrl {
             .and_then(|v| v.to_str().ok())
             .ok_or(StatusCode::BAD_REQUEST)?;
         let authority = Authority::parse(host).ok_or(StatusCode::BAD_REQUEST)?;
-        if !authority.is_allowed(allowed) {
+        if !authority.is_allowed(&public.allowed) {
             return Err(StatusCode::FORBIDDEN);
         }
-        Ok(Self(format!("{scheme}://{host}")))
+        Ok(Self(format!("{scheme}://{host}{}", public.base_path)))
+    }
+}
+
+/// What decides the [`BaseUrl`]: the hosts it may name, and the path the gateway adds in front
+/// of every route (an API Gateway stage name on the default `execute-api` URL).
+#[derive(Debug, Clone)]
+pub(crate) struct PublicUrl {
+    pub(crate) allowed: AllowedHosts,
+    /// Empty, or `/` and a path without a trailing `/`, e.g. `/v1`.
+    pub(crate) base_path: String,
+}
+
+impl PublicUrl {
+    /// `base_path` must be empty or start with `/`, have no trailing `/` and use only
+    /// letters, digits, `-`, `_` and `/`, so it needs no escaping anywhere.
+    pub(crate) fn new(allowed: AllowedHosts, base_path: &str) -> anyhow::Result<Self> {
+        let plain = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'/');
+        anyhow::ensure!(
+            base_path.is_empty()
+                || (base_path.starts_with('/')
+                    && !base_path.ends_with('/')
+                    && !base_path.contains("//")
+                    && base_path.bytes().all(plain)),
+            "base path must be empty or look like /v1, got {base_path:?}"
+        );
+        Ok(Self {
+            allowed,
+            base_path: base_path.to_owned(),
+        })
     }
 }
 
@@ -106,11 +135,11 @@ impl<'a> Authority<'a> {
 /// Middleware: store the request's [`BaseUrl`] in its extensions, or refuse the
 /// request.
 pub(crate) async fn require_base_url(
-    State(allowed): State<Arc<AllowedHosts>>,
+    State(public): State<Arc<PublicUrl>>,
     mut req: Request,
     next: Next,
 ) -> Response {
-    match BaseUrl::from_headers(req.headers(), &allowed) {
+    match BaseUrl::from_headers(req.headers(), &public) {
         Ok(base) => {
             req.extensions_mut().insert(base);
             next.run(req).await
@@ -144,7 +173,30 @@ mod tests {
         if let Some(proto) = proto {
             headers.insert("x-forwarded-proto", HeaderValue::from_str(proto).unwrap());
         }
-        BaseUrl::from_headers(&headers, allowed).map(|base| base.to_string())
+        let public = PublicUrl::new(allowed.clone(), "").unwrap();
+        BaseUrl::from_headers(&headers, &public).map(|base| base.to_string())
+    }
+
+    #[test]
+    fn the_base_path_follows_the_host() {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, HeaderValue::from_static("abc.example.test"));
+        headers.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+        let public = PublicUrl::new(AllowedHosts::Any, "/v1").unwrap();
+        let base = BaseUrl::from_headers(&headers, &public).unwrap();
+        assert_eq!(base.to_string(), "https://abc.example.test/v1");
+    }
+
+    #[test]
+    fn a_base_path_needs_no_escaping() {
+        for ok in ["", "/v1", "/a/b-c_d"] {
+            assert!(PublicUrl::new(AllowedHosts::Any, ok).is_ok(), "{ok:?}");
+        }
+        for bad in [
+            "v1", "/", "/v1/", "//v1", "/v 1", "/v1?x", "/\"", "/é", "/a$b",
+        ] {
+            assert!(PublicUrl::new(AllowedHosts::Any, bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

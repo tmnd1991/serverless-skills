@@ -16,6 +16,10 @@ path = "src/lib.rs"
 name = "skills-server"
 path = "src/main.rs"
 
+[[bin]]
+name = "authorizer"
+path = "src/bin/authorizer.rs"
+
 [dependencies]
 rmcp = { version = "3.13", default-features = false, features = ["server", "skills-fs", "transport-streamable-http-server"] }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "rt-multi-thread", "net", "signal", "sync", "time"] }
@@ -42,6 +46,7 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "rus
 # Mozilla root store for reqwest: trusted roots do not depend on the host.
 webpki-root-certs = "1"
 jsonwebtoken = { version = "12", default-features = false, features = ["use_pem", "aws_lc_rs"] }
+lambda_runtime = { version = "1", default-features = false, features = ["tracing"] }
 hmac = "0.13"
 sha2 = "0.11"
 

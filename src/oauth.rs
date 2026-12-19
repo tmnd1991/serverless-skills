@@ -19,9 +19,8 @@ use axum::{
 use serde_json::{Value, json};
 
 use crate::{
-    AllowedHosts,
     entra::Entra,
-    http::{BaseUrl, require_base_url},
+    http::{BaseUrl, PublicUrl, require_base_url},
 };
 
 /// Largest accepted `/oauth/token` request body.
@@ -44,7 +43,7 @@ const TOKEN_FIELDS: [&str; 7] = [
 /// Protected Resource Metadata path for `/mcp` (RFC 9728).
 const RESOURCE_METADATA_PATH: &str = "/.well-known/oauth-protected-resource/mcp";
 
-pub(crate) fn routes(entra: Arc<Entra>, allowed_hosts: Arc<AllowedHosts>) -> Router {
+pub(crate) fn routes(entra: Arc<Entra>, public: Arc<PublicUrl>) -> Router {
     Router::new()
         .route(RESOURCE_METADATA_PATH, get(protected_resource))
         .route(
@@ -55,22 +54,20 @@ pub(crate) fn routes(entra: Arc<Entra>, allowed_hosts: Arc<AllowedHosts>) -> Rou
             "/.well-known/oauth-authorization-server",
             get(authorization_server),
         )
+        // RFC 8414 puts the well-known segment before an issuer's path, which a gateway
+        // stage prefix cannot serve. MCP clients then try this OIDC form under the issuer.
+        .route(
+            "/.well-known/openid-configuration",
+            get(authorization_server),
+        )
         // Covers only the routes above: the ones below build no URL of this server.
-        .route_layer(middleware::from_fn_with_state(
-            allowed_hosts,
-            require_base_url,
-        ))
+        .route_layer(middleware::from_fn_with_state(public, require_base_url))
         .route("/oauth/authorize", get(authorize))
         .route(
             "/oauth/token",
             post(token).layer(DefaultBodyLimit::max(TOKEN_BODY_LIMIT)),
         )
         .with_state(entra)
-}
-
-/// Where a `401` on `/mcp` points the client.
-pub(crate) fn resource_metadata_url(base: &BaseUrl) -> String {
-    format!("{base}{RESOURCE_METADATA_PATH}")
 }
 
 async fn protected_resource(

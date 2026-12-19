@@ -1,5 +1,5 @@
-//! Starts the real router on a random port and exercises auth (static token
-//! and Entra ID against a fake Entra), skills/list and the `?skills=` filter.
+//! Starts the real router on a random port and exercises skills/list, the `?skills=` filter
+//! and the OAuth routes against a fake Entra. Authentication is covered by `authorizer.rs`.
 
 mod common;
 use common::copy_dir;
@@ -8,7 +8,7 @@ use std::{
     num::NonZeroU64,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicUsize, Ordering},
     },
     time::Duration,
@@ -17,41 +17,94 @@ use std::{
 use axum::{
     Router,
     body::Bytes,
-    extract::State,
     http::{StatusCode, header},
     response::IntoResponse,
-    routing::{get, post},
+    routing::post,
 };
-use jsonwebtoken::{Algorithm, EncodingKey, Header, encode, get_current_timestamp as now};
 use serde_json::{Value, json};
 use skills_server::{
-    AllowedHosts, AppConfig, ArchiveConfig, Auth, BearerToken, BoxFuture, BundleConfig, Catalog,
-    EntraConfig, Fetched, RefreshConfig, Refresher, SigningKey, SkillSource, build_router,
-    load_catalog, load_catalogs,
+    AllowedHosts, AppConfig, ArchiveConfig, BoxFuture, BundleConfig, Catalog, EntraConfig, Fetched,
+    RefreshConfig, Refresher, SigningKey, SkillSource, build_router, load_catalog, load_catalogs,
 };
-use tokio::sync::Notify;
 
 const TOKEN: &str = "test-token-123";
 const PROTOCOL: &str = "2026-07-28";
+const SCOPE: &str = "api://api-client/skills.read";
+const AUTHORIZE_URL: &str = "https://login.test/tid/oauth2/v2.0/authorize";
+
+async fn serve(app: Router) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("http://{addr}")
+}
+
+/// Fake Entra token endpoint: echoes the form with `200`, or answers `400` when the form
+/// contains `code=bad`.
+struct FakeEntra {
+    base: String,
+}
+
+async fn fake_entra() -> FakeEntra {
+    let app = Router::new().route(
+        "/token",
+        post(|body: Bytes| async move {
+            if String::from_utf8_lossy(&body).contains("code=bad") {
+                let error = r#"{"error":"invalid_grant"}"#;
+                return (
+                    StatusCode::BAD_REQUEST,
+                    [(header::CONTENT_TYPE, "application/json")],
+                    error,
+                )
+                    .into_response();
+            }
+            ([(header::CONTENT_TYPE, "text/x-echo")], body).into_response()
+        }),
+    );
+    FakeEntra {
+        base: serve(app).await,
+    }
+}
+
+/// A loopback URL nothing listens on.
+async fn closed_url() -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    drop(listener);
+    format!("http://{addr}")
+}
+
+fn entra_config(entra_base: &str) -> EntraConfig {
+    EntraConfig {
+        issuer: "https://login.test/tid/v2.0".into(),
+        jwks_url: format!("{entra_base}/keys"),
+        authorize_url: AUTHORIZE_URL.into(),
+        token_url: format!("{entra_base}/token"),
+        client_id: "api-client".into(),
+        required_role: "Skills.Reader".into(),
+        scope: SCOPE.into(),
+    }
+}
 
 async fn spawn_server() -> String {
     spawn_server_at(&skills_dir()).await
 }
 
 async fn spawn_server_at(dir: &Path) -> String {
-    spawn_with(load_catalog(dir).unwrap(), static_auth(), None).await
+    spawn_with(load_catalog(dir).unwrap(), None, None).await
 }
 
-fn static_auth() -> Auth {
-    Auth::Static(BearerToken::new(TOKEN.into()).unwrap())
-}
-
-async fn spawn_with(skills: Arc<Catalog>, auth: Auth, refresher: Option<Arc<Refresher>>) -> String {
+async fn spawn_with(
+    skills: Arc<Catalog>,
+    entra: Option<EntraConfig>,
+    refresher: Option<Arc<Refresher>>,
+) -> String {
     let app = build_router(
         skills,
         AppConfig {
-            auth,
+            entra,
             allowed_hosts: AllowedHosts::List(vec!["127.0.0.1".into(), "example.test".into()]),
+            base_path: String::new(),
             bundle: BundleConfig {
                 key: SigningKey::new("k".repeat(32)).unwrap(),
                 ttl_secs: NonZeroU64::new(300).unwrap(),
@@ -61,13 +114,6 @@ async fn spawn_with(skills: Arc<Catalog>, auth: Auth, refresher: Option<Arc<Refr
     )
     .unwrap();
     serve(app).await
-}
-
-async fn serve(app: Router) -> String {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    format!("http://{addr}")
 }
 
 fn rpc(method: &str, mut params: Value) -> Value {
@@ -111,35 +157,6 @@ async fn version_is_public() {
     let resp = reqwest::get(format!("{base}/version")).await.unwrap();
     assert_eq!(resp.status(), 200);
     assert_eq!(resp.text().await.unwrap(), skills_server::GIT_SHA);
-}
-
-#[tokio::test]
-async fn mcp_rejects_missing_or_wrong_token() {
-    let base = spawn_server().await;
-    let client = reqwest::Client::new();
-
-    let missing = mcp_request(&client, &base, "skills/list", None, json!({}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(missing.status(), 401);
-    assert_eq!(missing.headers()["www-authenticate"], "Bearer");
-
-    for bad in ["wrong", "test-token-12", "test-token-1234", ""] {
-        let resp = mcp_request(&client, &base, "skills/list", None, json!({}))
-            .bearer_auth(bad)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), 401, "token {bad:?} should be rejected");
-    }
-
-    let wrong_scheme = mcp_request(&client, &base, "skills/list", None, json!({}))
-        .basic_auth("user", Some(TOKEN))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(wrong_scheme.status(), 401);
 }
 
 #[tokio::test]
@@ -380,7 +397,7 @@ async fn several_skillsets_are_served_together_and_selected_by_name() {
     write_set(one.path(), "one", &["git", "aws"]);
     write_set(two.path(), "two", &["hello"]);
     let catalog = load_catalogs(&[one.path().into(), two.path().into()]).unwrap();
-    let base = spawn_with(catalog, static_auth(), None).await;
+    let base = spawn_with(catalog, None, None).await;
 
     let list = |query: &'static str| {
         let base = base.clone();
@@ -509,7 +526,7 @@ async fn version_lists_loaded_and_pending_archives_as_json() {
     )
     .await
     .unwrap();
-    let base = spawn_with(skills, static_auth(), Some(refresher)).await;
+    let base = spawn_with(skills, None, Some(refresher)).await;
 
     let plain = reqwest::get(format!("{base}/version")).await.unwrap();
     assert_eq!(plain.text().await.unwrap(), skills_server::GIT_SHA);
@@ -539,116 +556,6 @@ async fn version_lists_loaded_and_pending_archives_as_json() {
 
 // --- Entra ID -----------------------------------------------------------------
 
-const KEY1_PEM: &[u8] = include_bytes!("fixtures/entra/key1.pem");
-const KEY2_PEM: &[u8] = include_bytes!("fixtures/entra/key2.pem");
-const KEY1_JWK: &str = include_str!("fixtures/entra/key1.jwk.json");
-const KEY2_JWK: &str = include_str!("fixtures/entra/key2.jwk.json");
-const ISSUER: &str = "https://login.test/tid/v2.0";
-const CLIENT_ID: &str = "api-client";
-const ROLE: &str = "Skills.Reader";
-const SCOPE: &str = "api://api-client/skills.read";
-const AUTHORIZE_URL: &str = "https://login.test/tid/oauth2/v2.0/authorize";
-
-/// How the fake `/keys` endpoint answers.
-#[derive(Clone)]
-enum KeysMode {
-    Serve,
-    /// Answers `500` after the delay.
-    Fail(Duration),
-    /// Serves the keys once notified.
-    Block(Arc<Notify>),
-}
-
-/// Fake Entra: `/keys` serves `keys` as `mode` says and counts hits; `/token` echoes the
-/// form with `200`, or answers `400` when the form contains `code=bad`.
-struct FakeEntra {
-    base: String,
-    state: FakeState,
-}
-
-#[derive(Clone)]
-struct FakeState {
-    keys: Arc<Mutex<Vec<Value>>>,
-    hits: Arc<AtomicUsize>,
-    mode: Arc<Mutex<KeysMode>>,
-}
-
-async fn fake_entra() -> FakeEntra {
-    let state = FakeState {
-        keys: Arc::new(Mutex::new(vec![jwk(KEY1_JWK)])),
-        hits: Arc::new(AtomicUsize::new(0)),
-        mode: Arc::new(Mutex::new(KeysMode::Serve)),
-    };
-    let app = Router::new()
-        .route(
-            "/keys",
-            get(|State(s): State<FakeState>| async move {
-                s.hits.fetch_add(1, Ordering::SeqCst);
-                let mode = s.mode.lock().unwrap().clone();
-                match mode {
-                    KeysMode::Serve => {}
-                    KeysMode::Fail(delay) => {
-                        tokio::time::sleep(delay).await;
-                        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-                    }
-                    KeysMode::Block(release) => release.notified().await,
-                }
-                axum::Json(json!({ "keys": *s.keys.lock().unwrap() })).into_response()
-            }),
-        )
-        .route(
-            "/token",
-            post(|body: Bytes| async move {
-                if String::from_utf8_lossy(&body).contains("code=bad") {
-                    let error = r#"{"error":"invalid_grant"}"#;
-                    return (
-                        StatusCode::BAD_REQUEST,
-                        [(header::CONTENT_TYPE, "application/json")],
-                        error,
-                    )
-                        .into_response();
-                }
-                ([(header::CONTENT_TYPE, "text/x-echo")], body).into_response()
-            }),
-        )
-        .with_state(state.clone());
-    FakeEntra {
-        base: serve(app).await,
-        state,
-    }
-}
-
-/// A loopback URL nothing listens on.
-async fn closed_url() -> String {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    drop(listener);
-    format!("http://{addr}")
-}
-
-fn jwk(json: &str) -> Value {
-    serde_json::from_str(json).unwrap()
-}
-
-fn entra_config(entra_base: &str) -> EntraConfig {
-    EntraConfig {
-        issuer: ISSUER.into(),
-        jwks_url: format!("{entra_base}/keys"),
-        authorize_url: AUTHORIZE_URL.into(),
-        token_url: format!("{entra_base}/token"),
-        client_id: CLIENT_ID.into(),
-        required_role: ROLE.into(),
-        scope: SCOPE.into(),
-    }
-}
-
-fn both_auth(entra_base: &str) -> Auth {
-    Auth::Both {
-        token: BearerToken::new(TOKEN.into()).unwrap(),
-        entra: entra_config(entra_base),
-    }
-}
-
 fn skills_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("skills")
 }
@@ -656,38 +563,12 @@ fn skills_dir() -> PathBuf {
 /// Fake Entra plus a server accepting both the static token and Entra.
 async fn spawn_both() -> (FakeEntra, String) {
     let entra = fake_entra().await;
-    let base = spawn_entra(both_auth(&entra.base)).await;
+    let base = spawn_entra(entra_config(&entra.base)).await;
     (entra, base)
 }
 
-async fn spawn_entra(auth: Auth) -> String {
-    spawn_with(load_catalog(&skills_dir()).unwrap(), auth, None).await
-}
-
-fn claims() -> Value {
-    json!({
-        "iss": ISSUER,
-        "aud": CLIENT_ID,
-        "exp": now() + 3600,
-        "nbf": now() - 10,
-        "roles": [ROLE],
-    })
-}
-
-fn no_roles() -> Value {
-    let mut c = claims();
-    c.as_object_mut().unwrap().remove("roles");
-    c
-}
-
-fn sign_with(claims: &Value, kid: &str, pem: &[u8]) -> String {
-    let mut header = Header::new(Algorithm::RS256);
-    header.kid = Some(kid.into());
-    encode(&header, claims, &EncodingKey::from_rsa_pem(pem).unwrap()).unwrap()
-}
-
-fn sign(claims: &Value) -> String {
-    sign_with(claims, "key1", KEY1_PEM)
+async fn spawn_entra(entra: EntraConfig) -> String {
+    spawn_with(load_catalog(&skills_dir()).unwrap(), Some(entra), None).await
 }
 
 async fn list(base: &str, token: &str) -> reqwest::Response {
@@ -731,87 +612,6 @@ async fn static_only_serves_no_oauth_routes() {
         .await
         .unwrap();
     assert_eq!(resp.status(), 404);
-}
-
-#[tokio::test]
-async fn entra_token_with_role_is_accepted() {
-    let entra = fake_entra().await;
-    let base = spawn_entra(Auth::Entra(entra_config(&entra.base))).await;
-    assert_eq!(list_status(&base, &sign(&claims())).await, 200);
-}
-
-#[tokio::test]
-async fn entra_token_without_role_is_forbidden() {
-    let (_entra, base) = spawn_both().await;
-    let mut other_role = claims();
-    other_role["roles"] = json!(["Other"]);
-    for c in [other_role, no_roles()] {
-        let resp = list(&base, &sign(&c)).await;
-        assert_eq!(resp.status(), 403);
-        let challenge = resp.headers()["www-authenticate"].to_str().unwrap();
-        assert!(
-            challenge.contains(r#"error="insufficient_scope""#),
-            "{challenge}"
-        );
-    }
-}
-
-#[tokio::test]
-async fn invalid_entra_tokens_are_rejected() {
-    let (_entra, base) = spawn_both().await;
-    let with = |claim: &str, value: Value| {
-        let mut c = claims();
-        c[claim] = value;
-        sign(&c)
-    };
-    let mut hs256 = Header::new(Algorithm::HS256);
-    hs256.kid = Some("key1".into());
-    let cases = [
-        ("expired", with("exp", json!(now() - 3600))),
-        ("wrong aud", with("aud", json!("other"))),
-        ("wrong iss", with("iss", json!("https://login.test/x/v2.0"))),
-        ("unknown kid", sign_with(&claims(), "nope", KEY1_PEM)),
-        ("bad signature", sign_with(&claims(), "key1", KEY2_PEM)),
-        (
-            "HS256",
-            encode(&hs256, &claims(), &EncodingKey::from_secret(b"k").unwrap()).unwrap(),
-        ),
-    ];
-    for (name, token) in cases {
-        assert_eq!(list_status(&base, &token).await, 401, "{name}");
-    }
-}
-
-#[tokio::test]
-async fn unauthorized_points_to_resource_metadata() {
-    let (_entra, base) = spawn_both().await;
-    let client = reqwest::Client::new();
-    let resp = on_example_test(mcp_request(&client, &base, "skills/list", None, json!({})))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), 401);
-    assert_eq!(
-        resp.headers()["www-authenticate"],
-        r#"Bearer resource_metadata="https://example.test/.well-known/oauth-protected-resource/mcp""#
-    );
-}
-
-#[tokio::test]
-async fn challenge_carries_only_a_validated_url() {
-    let (_entra, base) = spawn_both().await;
-    let client = reqwest::Client::new();
-    for (host, proto, status) in [
-        ("evil.test", "https", 403),
-        ("example.test", "x\"y", 400),
-        ("example.test", "https", 401),
-    ] {
-        let req = mcp_request(&client, &base, "skills/list", None, json!({}));
-        let resp = behind_proxy(req, host, proto).send().await.unwrap();
-        assert_eq!(resp.status(), status, "{host} {proto}");
-        let challenged = resp.headers().contains_key("www-authenticate");
-        assert_eq!(challenged, status == 401, "{host} {proto}");
-    }
 }
 
 #[tokio::test]
@@ -860,105 +660,6 @@ async fn protected_resource_metadata_is_served() {
     }
 }
 
-#[tokio::test]
-async fn static_and_entra_tokens_coexist() {
-    let (_entra, base) = spawn_both().await;
-    assert_eq!(list_status(&base, TOKEN).await, 200);
-    assert_eq!(list_status(&base, &sign(&claims())).await, 200);
-}
-
-#[tokio::test]
-async fn jwks_is_fetched_lazily_and_cached() {
-    let (entra, base) = spawn_both().await;
-    assert_eq!(list_status(&base, TOKEN).await, 200);
-    assert_eq!(entra.state.hits.load(Ordering::SeqCst), 0);
-    assert_eq!(list_status(&base, &sign(&claims())).await, 200);
-    assert_eq!(list_status(&base, &sign(&claims())).await, 200);
-    assert_eq!(entra.state.hits.load(Ordering::SeqCst), 1);
-}
-
-#[tokio::test]
-async fn unknown_kid_triggers_one_rate_limited_refetch() {
-    let (entra, base) = spawn_both().await;
-    assert_eq!(list_status(&base, &sign(&claims())).await, 200);
-    assert_eq!(entra.state.hits.load(Ordering::SeqCst), 1);
-
-    entra.state.keys.lock().unwrap().push(jwk(KEY2_JWK));
-    let key2 = sign_with(&claims(), "key2", KEY2_PEM);
-    assert_eq!(list_status(&base, &key2).await, 200);
-    assert_eq!(entra.state.hits.load(Ordering::SeqCst), 2);
-
-    let key3 = sign_with(&claims(), "key3", KEY2_PEM);
-    assert_eq!(list_status(&base, &key3).await, 401);
-    assert_eq!(entra.state.hits.load(Ordering::SeqCst), 2);
-}
-
-#[tokio::test]
-async fn jwks_outage_is_unavailable_but_static_token_works() {
-    let base = spawn_entra(both_auth(&closed_url().await)).await;
-    assert_eq!(list_status(&base, &sign(&claims())).await, 503);
-    assert_eq!(list_status(&base, TOKEN).await, 200);
-}
-
-#[tokio::test]
-async fn failed_first_fetch_is_rate_limited() {
-    let (entra, base) = spawn_both().await;
-    *entra.state.mode.lock().unwrap() = KeysMode::Fail(Duration::ZERO);
-    assert_eq!(list_status(&base, &sign(&claims())).await, 503);
-    assert_eq!(list_status(&base, &sign(&claims())).await, 503);
-    assert_eq!(entra.state.hits.load(Ordering::SeqCst), 1);
-}
-
-#[tokio::test]
-async fn concurrent_requests_share_one_failed_fetch() {
-    let (entra, base) = spawn_both().await;
-    *entra.state.mode.lock().unwrap() = KeysMode::Fail(Duration::from_millis(500));
-    let token = sign(&claims());
-    let statuses = tokio::join!(
-        list_status(&base, &token),
-        list_status(&base, &token),
-        list_status(&base, &token),
-        list_status(&base, &token),
-        list_status(&base, &token),
-    );
-    assert_eq!(statuses, (503, 503, 503, 503, 503));
-    assert_eq!(entra.state.hits.load(Ordering::SeqCst), 1);
-}
-
-#[tokio::test]
-async fn failed_refetch_keeps_cached_keys() {
-    let (entra, base) = spawn_both().await;
-    assert_eq!(list_status(&base, &sign(&claims())).await, 200);
-    *entra.state.mode.lock().unwrap() = KeysMode::Fail(Duration::ZERO);
-    let key2 = sign_with(&claims(), "key2", KEY2_PEM);
-    assert_eq!(list_status(&base, &key2).await, 503);
-    assert_eq!(list_status(&base, &key2).await, 503);
-    assert_eq!(list_status(&base, &sign(&claims())).await, 200);
-    assert_eq!(entra.state.hits.load(Ordering::SeqCst), 2);
-}
-
-#[tokio::test]
-async fn fetch_does_not_delay_a_cached_key() {
-    let (entra, base) = spawn_both().await;
-    assert_eq!(list_status(&base, &sign(&claims())).await, 200);
-    let release = Arc::new(Notify::new());
-    *entra.state.mode.lock().unwrap() = KeysMode::Block(release.clone());
-    let pending = tokio::spawn({
-        let base = base.clone();
-        async move { list_status(&base, &sign_with(&claims(), "key2", KEY2_PEM)).await }
-    });
-    while entra.state.hits.load(Ordering::SeqCst) < 2 {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    // Well under the 5 s the blocked fetch takes to time out.
-    let token = sign(&claims());
-    let limit = Duration::from_secs(2);
-    let cached = tokio::time::timeout(limit, list_status(&base, &token));
-    assert_eq!(cached.await, Ok(200));
-    release.notify_one();
-    assert_eq!(pending.await.unwrap(), 401);
-}
-
 /// Copies `dir` on the first fetch, then reports no change. Counts fetches.
 struct CountingSource {
     dir: PathBuf,
@@ -991,7 +692,7 @@ impl SkillSource for CountingSource {
 }
 
 #[tokio::test]
-async fn unauthenticated_requests_never_refresh_skills() {
+async fn mcp_requests_refresh_skills() {
     let entra = fake_entra().await;
     let work = tempfile::tempdir().unwrap();
     let source = Arc::new(CountingSource {
@@ -1016,19 +717,10 @@ async fn unauthenticated_requests_never_refresh_skills() {
     .unwrap();
     // The cold start fetched once.
     assert_eq!(source.calls.load(Ordering::SeqCst), 1);
-    let base = spawn_with(skills, both_auth(&entra.base), Some(refresher)).await;
+    let base = spawn_with(skills, Some(entra_config(&entra.base)), Some(refresher)).await;
 
-    let client = reqwest::Client::new();
-    let missing = mcp_request(&client, &base, "skills/list", None, json!({}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(missing.status(), 401);
-    assert_eq!(list_status(&base, "not-a-jwt").await, 401);
-    assert_eq!(list_status(&base, &sign(&no_roles())).await, 403);
-    assert_eq!(source.calls.load(Ordering::SeqCst), 1);
-
-    assert_eq!(list_status(&base, &sign(&claims())).await, 200);
+    // The gateway authorizes before the app runs: the app refreshes on any `/mcp` request.
+    assert_eq!(list_status(&base, TOKEN).await, 200);
     assert_eq!(source.calls.load(Ordering::SeqCst), 2);
 }
 
@@ -1130,7 +822,7 @@ async fn refresh_token_requests_are_forwarded() {
 /// Posts each form to a server whose token endpoint is unreachable, so a
 /// forwarded request would answer `502`.
 async fn assert_token_rejects(forms: &[&'static str], error: &str) {
-    let down = spawn_entra(both_auth(&closed_url().await)).await;
+    let down = spawn_entra(entra_config(&closed_url().await)).await;
     for &form in forms {
         let resp = post_token(&down, form).await;
         assert_eq!(resp.status(), 400, "{form}");
@@ -1181,7 +873,58 @@ async fn token_errors_are_relayed_and_outages_answer_bad_gateway() {
     assert_eq!(resp.status(), 400);
     assert_eq!(resp.text().await.unwrap(), r#"{"error":"invalid_grant"}"#);
 
-    let down = spawn_entra(both_auth(&closed_url().await)).await;
+    let down = spawn_entra(entra_config(&closed_url().await)).await;
     let resp = post_token(&down, "grant_type=authorization_code&code=k").await;
     assert_eq!(resp.status(), 502);
+}
+
+#[tokio::test]
+async fn advertised_urls_include_the_gateway_base_path() {
+    let entra = fake_entra().await;
+    let app = build_router(
+        load_catalog(&skills_dir()).unwrap(),
+        AppConfig {
+            entra: Some(entra_config(&entra.base)),
+            allowed_hosts: AllowedHosts::Any,
+            base_path: "/v1".into(),
+            bundle: BundleConfig {
+                key: SigningKey::new("k".repeat(32)).unwrap(),
+                ttl_secs: NonZeroU64::new(300).unwrap(),
+            },
+        },
+        None,
+    )
+    .unwrap();
+    let base = serve(app).await;
+    let client = reqwest::Client::new();
+
+    let resp =
+        on_example_test(client.get(format!("{base}/.well-known/oauth-protected-resource/mcp")))
+            .send()
+            .await
+            .unwrap();
+    let body: Value = resp.json().await.unwrap();
+    assert_eq!(body["resource"], "https://example.test/v1/mcp");
+    assert_eq!(
+        body["authorization_servers"],
+        json!(["https://example.test/v1"])
+    );
+
+    // The OIDC-style path under the issuer answers like the RFC 8414 one.
+    for path in [
+        "/.well-known/oauth-authorization-server",
+        "/.well-known/openid-configuration",
+    ] {
+        let resp = on_example_test(client.get(format!("{base}{path}")))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200, "{path}");
+        let body: Value = resp.json().await.unwrap();
+        assert_eq!(body["issuer"], "https://example.test/v1");
+        assert_eq!(
+            body["token_endpoint"],
+            "https://example.test/v1/oauth/token"
+        );
+    }
 }

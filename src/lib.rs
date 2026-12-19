@@ -1,11 +1,13 @@
 //! MCP server that exposes a folder of Agent Skills (SEP-2640) over
-//! Streamable HTTP, protected by a static bearer token, Entra ID, or both.
+//! Streamable HTTP. Authentication (a static bearer token, Entra ID, or both) runs
+//! in an API Gateway Lambda authorizer, built on [`Authorizer`], not in the app.
 //!
 //! The crate is split into a library (this file) and a thin binary so that
 //! integration tests can build the exact same router the Lambda runs.
 
 mod auth;
 mod bundle;
+mod caller;
 mod catalog;
 mod entra;
 mod filter;
@@ -19,14 +21,14 @@ mod validate;
 
 use std::{path::Path, sync::Arc};
 
-use crate::auth::Caller;
-pub use crate::auth::{Auth, BearerToken};
+pub use crate::auth::{Authorizer, BearerToken, Decision, Identity};
 use crate::bundle::Bundles;
 pub use crate::bundle::{BundleConfig, SigningKey};
+use crate::caller::{Caller, record_caller};
 pub use crate::catalog::Catalog;
-pub use crate::entra::EntraConfig;
+pub use crate::entra::{EntraConfig, EntraUser};
 use crate::filter::{RequestFilter, Visible};
-use crate::http::{BaseUrl, require_base_url};
+use crate::http::{BaseUrl, PublicUrl, require_base_url};
 pub use crate::refresh::{ArchiveConfig, MAX_ARCHIVES, RefreshConfig, Refresher};
 pub use crate::source::{BoxFuture, Discovery, Fetched, S3Prefix, S3Source, SkillSource};
 use crate::validate::Limits;
@@ -258,19 +260,16 @@ fn log_use(ctx: &RequestContext<RoleServer>, visible: &Visible, method: &str, sk
         .extensions
         .get::<axum::http::request::Parts>()
         .and_then(|parts| parts.extensions.get::<Caller>());
-    let (auth, user) = match caller {
-        Some(Caller::Static) => ("static", None),
-        Some(Caller::Entra(user)) => ("entra", Some(user)),
-        None => ("unknown", None),
-    };
+    let unknown = Caller::default();
+    let caller = caller.unwrap_or(&unknown);
     tracing::info!(
         method,
         skill = %skill.frontmatter.name,
         skillset = visible.skillset_of(&skill.uri),
         uri = %skill.uri,
-        auth,
-        oid = user.and_then(|u| u.oid.as_deref()),
-        user = user.and_then(|u| u.username.as_deref()),
+        auth = caller.auth,
+        oid = caller.oid.as_deref(),
+        user = caller.username.as_deref(),
         "skill used"
     );
 }
@@ -311,10 +310,16 @@ impl AllowedHosts {
 /// Runtime configuration for [`build_router`].
 #[derive(Debug, Clone)]
 pub struct AppConfig {
-    /// How clients authenticate to `/mcp`.
-    pub auth: Auth,
+    /// Entra settings. With them the OAuth discovery and pass-through routes are
+    /// mounted. `/mcp` is never authenticated here: the API Gateway authorizer
+    /// runs first, so the app must be reachable only through the gateway.
+    pub entra: Option<EntraConfig>,
     /// `Host` header values `/mcp` and the OAuth metadata accept.
     pub allowed_hosts: AllowedHosts,
+    /// Path the gateway adds in front of every route, such as the API Gateway stage `/v1` on
+    /// the default `execute-api` URL; empty for none. It is part of every URL the server
+    /// advertises.
+    pub base_path: String,
     /// How `/bundle` URLs are signed. Always on.
     pub bundle: BundleConfig,
 }
@@ -340,10 +345,11 @@ pub fn load_catalogs(dirs: &[std::path::PathBuf]) -> anyhow::Result<Arc<Catalog>
 }
 
 /// Build the axum app: `/healthz`, `/version` and `/bundle/{name}` (open; the
-/// last one needs a signed URL), `/mcp` (authenticated),
-/// and with Entra the OAuth discovery and pass-through routes (open).
+/// last one needs a signed URL), `/mcp` (authenticated by the API Gateway
+/// authorizer before the request arrives), and with Entra the OAuth discovery
+/// and pass-through routes (open).
 ///
-/// With a `refresher`, `/mcp` requests that pass auth may refresh the skills.
+/// With a `refresher`, `/mcp` requests may refresh the skills.
 pub fn build_router(
     skills: Arc<Catalog>,
     config: AppConfig,
@@ -357,7 +363,10 @@ pub fn build_router(
     transport.legacy_session_mode = false;
     transport.sse_keep_alive = None;
     transport.sse_retry = None;
-    let allowed_hosts = Arc::new(config.allowed_hosts.clone());
+    let public = Arc::new(PublicUrl::new(
+        config.allowed_hosts.clone(),
+        &config.base_path,
+    )?);
     let transport = match config.allowed_hosts {
         AllowedHosts::Loopback => transport,
         AllowedHosts::Any => transport.disable_allowed_hosts(),
@@ -375,21 +384,16 @@ pub fn build_router(
 
     let mut protected = Router::new().route_service("/mcp", mcp);
     if let Some(refresher) = refresher {
-        // Added before auth, so it runs after it (the last layer is outermost).
         protected = protected.route_layer(middleware::from_fn_with_state(refresher, refresh));
     }
-    let gate = Arc::new(auth::Gate::new(config.auth)?);
-    let oauth = gate
-        .entra()
-        .cloned()
-        .map(|entra| oauth::routes(entra, allowed_hosts.clone()));
+    let oauth = config
+        .entra
+        .map(entra::Entra::new)
+        .transpose()?
+        .map(|entra| oauth::routes(Arc::new(entra), public.clone()));
     let protected = protected
-        .route_layer(middleware::from_fn_with_state(gate, auth::require_auth))
-        // Outside auth, whose `401` needs the URL.
-        .route_layer(middleware::from_fn_with_state(
-            allowed_hosts,
-            require_base_url,
-        ));
+        .route_layer(middleware::from_fn(record_caller))
+        .route_layer(middleware::from_fn_with_state(public, require_base_url));
 
     let router = Router::new()
         .route("/healthz", get(|| async { "ok" }))

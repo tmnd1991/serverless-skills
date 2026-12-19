@@ -9,22 +9,14 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use axum::{Router, routing::get};
-use jsonwebtoken::{Algorithm, EncodingKey, Header, encode, get_current_timestamp as now};
+use axum::Router;
 use serde_json::{Value, json};
 use skills_server::{
-    AllowedHosts, AppConfig, Auth, BearerToken, BundleConfig, EntraConfig, SigningKey,
-    build_router, load_catalog,
+    AllowedHosts, AppConfig, BundleConfig, SigningKey, build_router, load_catalog,
 };
 use tracing_subscriber::fmt::MakeWriter;
 
-const TOKEN: &str = "test-token-123";
 const PROTOCOL: &str = "2026-07-28";
-const KEY1_PEM: &[u8] = include_bytes!("fixtures/entra/key1.pem");
-const KEY1_JWK: &str = include_str!("fixtures/entra/key1.jwk.json");
-const ISSUER: &str = "https://login.test/tid/v2.0";
-const CLIENT_ID: &str = "api-client";
-const ROLE: &str = "Skills.Reader";
 
 /// Captures the JSON log lines written while the test runs.
 #[derive(Clone, Default)]
@@ -69,30 +61,13 @@ async fn serve(app: Router) -> String {
     format!("http://{addr}")
 }
 
-/// A server accepting the static token and Entra tokens signed with key1.
+/// A server with no Entra routes. The gateway's authorizer context arrives as a header.
 async fn spawn_server() -> String {
-    let jwks: Value = serde_json::from_str(KEY1_JWK).unwrap();
-    let entra = serve(Router::new().route(
-        "/keys",
-        get(move || async move { axum::Json(json!({ "keys": [jwks] })) }),
-    ))
-    .await;
-    let auth = Auth::Both {
-        token: BearerToken::new(TOKEN.into()).unwrap(),
-        entra: EntraConfig {
-            issuer: ISSUER.into(),
-            jwks_url: format!("{entra}/keys"),
-            authorize_url: String::new(),
-            token_url: String::new(),
-            client_id: CLIENT_ID.into(),
-            required_role: ROLE.into(),
-            scope: String::new(),
-        },
-    };
     let skills = Path::new(env!("CARGO_MANIFEST_DIR")).join("skills");
     let config = AppConfig {
-        auth,
+        entra: None,
         allowed_hosts: AllowedHosts::Loopback,
+        base_path: String::new(),
         bundle: BundleConfig {
             key: SigningKey::new("k".repeat(32)).unwrap(),
             ttl_secs: NonZeroU64::new(300).unwrap(),
@@ -101,26 +76,12 @@ async fn spawn_server() -> String {
     serve(build_router(load_catalog(&skills).unwrap(), config, None).unwrap()).await
 }
 
-fn entra_token() -> String {
-    let claims = json!({
-        "iss": ISSUER,
-        "aud": CLIENT_ID,
-        "exp": now() + 3600,
-        "roles": [ROLE],
-        "oid": "oid-1",
-        "preferred_username": "ada@example.test",
-    });
-    let mut header = Header::new(Algorithm::RS256);
-    header.kid = Some("key1".into());
-    encode(
-        &header,
-        &claims,
-        &EncodingKey::from_rsa_pem(KEY1_PEM).unwrap(),
-    )
-    .unwrap()
-}
+/// What Lambda Web Adapter hands the app for a request the authorizer let through.
+const STATIC_CONTEXT: &str = r#"{"authorizer":{"caller":"static"}}"#;
+const ENTRA_CONTEXT: &str =
+    r#"{"authorizer":{"caller":"entra","oid":"oid-1","username":"ada@example.test"}}"#;
 
-async fn call(base: &str, method: &str, params: Value, token: &str) -> Value {
+async fn call(base: &str, method: &str, params: Value, context: &str) -> Value {
     let mut body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
     body["params"]["_meta"] = json!({
         "io.modelcontextprotocol/protocolVersion": PROTOCOL,
@@ -132,7 +93,7 @@ async fn call(base: &str, method: &str, params: Value, token: &str) -> Value {
         .header("Accept", "application/json, text/event-stream")
         .header("MCP-Protocol-Version", PROTOCOL)
         .header("Mcp-Method", method)
-        .bearer_auth(token)
+        .header("x-amzn-request-context", context)
         .json(&body);
     if let Some(uri) = params["uri"].as_str() {
         req = req.header("Mcp-Name", uri);
@@ -153,15 +114,20 @@ async fn skill_fetches_are_logged_with_the_caller() {
         .finish();
     let _guard = tracing::subscriber::set_default(subscriber);
     let base = spawn_server().await;
-    let entra = entra_token();
     let skill = "skill://hello/SKILL.md";
 
-    call(&base, "skills/get", json!({ "uri": skill }), TOKEN).await;
-    call(&base, "resources/read", json!({ "uri": skill }), &entra).await;
+    call(&base, "skills/get", json!({ "uri": skill }), STATIC_CONTEXT).await;
+    call(
+        &base,
+        "resources/read",
+        json!({ "uri": skill }),
+        ENTRA_CONTEXT,
+    )
+    .await;
     // Listing skills or reading a skill's other files is not a use.
-    call(&base, "skills/list", json!({}), TOKEN).await;
+    call(&base, "skills/list", json!({}), STATIC_CONTEXT).await;
     let other = json!({ "uri": "skill://hello/examples.md" });
-    call(&base, "resources/read", other, TOKEN).await;
+    call(&base, "resources/read", other, STATIC_CONTEXT).await;
 
     assert_eq!(
         logs.skill_used(),
