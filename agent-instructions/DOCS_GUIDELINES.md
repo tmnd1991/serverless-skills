@@ -37,6 +37,14 @@ Use a dedicated subagent for docs.
 | `backlog/` | Plans from lab-plan-change (`YYYY-MM-DD-<slug>.md`). Done plans move to `backlog/done/`. Create both on first use (`mkdir -p`). |
 | `docs/documents/architecture/adr/` | Architecture Decision Records. Create the directory only after approval. |
 
+## Website
+
+`site/` is the public website (GitHub Pages). It repeats parts of `docs/`, so it drifts unless you update it with them.
+
+- A pull request that changes what the docs say about behaviour, configuration variables, URLs, deployment, authentication or architecture updates `site/` too: `index.html`, `get-started.html`, `skillsets.html` and `assets/site.js` (placeholder URLs).
+- Diagrams: Markdown docs use Mermaid. The site has no Mermaid; draw the same diagram as inline SVG in a `<figure class="diagram">` with `role="img"`, a `<title>`, a `<desc>` and a caption, styled by the `.dg-*` classes in `assets/site.css`.
+- Check before you finish: parse every Mermaid block (for example with `@mermaid-js/mermaid-cli`), and render the site pages that changed (Playwright screenshot of `site/` served with `python3 -m http.server`) to look at the diagrams.
+
 ## Sync target
 
 None. Docs live in this repository. `site/` is published to GitHub Pages by `.github/workflows/pages.yml`; `docs/` is not copied elsewhere.

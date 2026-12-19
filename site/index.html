@@ -208,7 +208,7 @@
             <h3 id="aud-sec">Security and IT</h3>
             <dl>
               <dt>Company login</dt>
-              <dd>People sign in with their Microsoft Entra ID account. Only members of your app role get in. Remove someone from the group, and they lose access when their current sign-in expires.</dd>
+              <dd>People sign in with their Microsoft Entra ID account. Only members of your app role get in. Remove someone from the group, and they lose access when their current sign-in expires, plus a short cache (five minutes by default).</dd>
               <dt>Stays in your AWS account</dt>
               <dd>No third-party service. The skills, the logs and the access rules stay with you.</dd>
               <dt>A record of use</dt>
@@ -261,6 +261,14 @@
             <p>Claude Code and GitHub Copilot list the skills, and read one when a task calls for it. Each read is logged.</p>
           </li>
         </ol>
+<figure class="diagram">
+<svg viewBox="0 0 900 316" role="img" aria-labelledby="dg-arch-t dg-arch-d" xmlns="http://www.w3.org/2000/svg">
+<title id="dg-arch-t">Architecture</title><desc id="dg-arch-d">The client calls API Gateway. For /mcp the gateway first asks the authorizer Lambda, which checks the token against Entra keys. Everything else goes straight to the server Lambda, which also forwards the Entra login.</desc>
+<defs><marker id="dg-arch-head" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-head"/></marker></defs>
+<rect class="dg-box" x="10" y="120" width="130" height="60" rx="10"/><text class="dg-t" x="75.0" y="147.0" text-anchor="middle">MCP client</text><text class="dg-s" x="75.0" y="165.0" text-anchor="middle">Claude Code, Copilot</text><rect class="dg-box dg-box--deep" x="230" y="120" width="150" height="60" rx="10"/><text class="dg-t dg-t--on" x="305.0" y="147.0" text-anchor="middle">API Gateway</text><text class="dg-s dg-s--on" x="305.0" y="165.0" text-anchor="middle">REST API, throttling</text><rect class="dg-box" x="520" y="20" width="180" height="60" rx="10"/><text class="dg-t" x="610.0" y="47.0" text-anchor="middle">Authorizer Lambda</text><text class="dg-s" x="610.0" y="65.0" text-anchor="middle">token + role check</text><rect class="dg-box" x="520" y="220" width="180" height="60" rx="10"/><text class="dg-t" x="610.0" y="247.0" text-anchor="middle">Server Lambda</text><text class="dg-s" x="610.0" y="265.0" text-anchor="middle">skills, OAuth routes</text><rect class="dg-box" x="760" y="20" width="130" height="60" rx="10"/><text class="dg-t" x="825.0" y="47.0" text-anchor="middle">Entra ID</text><text class="dg-s" x="825.0" y="65.0" text-anchor="middle">keys, login</text><line class="dg-line" x1="140" y1="150" x2="228" y2="150" marker-end="url(#dg-arch-head)"/><text class="dg-l" x="184" y="143.0" text-anchor="middle">HTTPS</text><line class="dg-line" x1="380" y1="135" x2="518" y2="55" marker-end="url(#dg-arch-head)"/><text class="dg-l" x="350" y="96" text-anchor="middle">/mcp only</text><line class="dg-line dg-line--dash" x1="518" y1="70" x2="380" y2="142" marker-end="url(#dg-arch-head)"/><text class="dg-l" x="470" y="134" text-anchor="start">allow, 401 or 403</text><line class="dg-line" x1="380" y1="165" x2="518" y2="245" marker-end="url(#dg-arch-head)"/><text class="dg-l" x="450" y="225" text-anchor="middle">everything else</text><line class="dg-line" x1="700" y1="50" x2="758" y2="50" marker-end="url(#dg-arch-head)"/><text class="dg-l" x="729" y="42" text-anchor="middle">JWKS</text><line class="dg-line dg-line--dash" x1="700" y1="255" x2="825" y2="82" marker-end="url(#dg-arch-head)"/><text class="dg-l" x="842" y="190" text-anchor="middle">login pass-through</text><text class="dg-s" x="610" y="302" text-anchor="middle">Open routes: /healthz, /version, /bundle (signed URL), /.well-known, /oauth</text>
+</svg>
+<figcaption>The gateway asks the authorizer before <code>/mcp</code> reaches the server. The server holds no credential check on that path.</figcaption>
+</figure>
         <p class="plainsteps__more"><a href="get-started.html">Read the setup guide</a> for the commands, the deployment and the company login.</p>
       </div>
     </section>

@@ -15,7 +15,7 @@ flowchart TD
 API Gateway caches the authorizer's answer per `Authorization` header for
 `authorizer_cache_ttl_secs` (default 300, at most 3600). Removing a user's role assignment in
 Entra, or rotating the static token, takes effect for requests with a cached token only after
-that time. Lower it, down to 0 for no cache, if that window is too long; every request then calls
+that time, which can be up to that long after the token's own expiry. Lower it, down to 0 for no cache, if that window is too long; every request then calls
 the authorizer.
 
 ## Host allowlist
