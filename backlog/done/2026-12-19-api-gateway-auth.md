@@ -155,17 +155,17 @@ and no module of `skills-server` depends on `jsonwebtoken` or JWKS code
 
 ## Tasks
 
-- [ ] T1 — Spike on a deployment: the JWT authorizer's `401` and `403` bodies and headers, binary
+- [x] T1 — Spike on a deployment: the JWT authorizer's `401` and `403` bodies and headers, binary
   `/bundle` responses, and the three clients' login, refresh and metadata discovery without
   `resource_metadata`. Record facts under `docs/facts/aws-lambda/`. Needs AWS access. — AC-2, AC-7
-- [ ] T2 — ADR-0008 (`docs/documents/architecture/adr/0008-...md`).
-- [ ] T3 — Remove `require_auth`, `Gate`, `Auth`, `BearerToken` and the JWKS code from the app;
+- [x] T2 — ADR-0008 (`docs/documents/architecture/adr/0008-...md`).
+- [x] T3 — Remove `require_auth`, `Gate`, `Auth`, `BearerToken` and the JWKS code from the app;
   add the `MCP_AUTH_DISABLED` guard; log the gateway claims; adapt the tests. — AC-5, AC-7
-- [ ] T4 — Terraform and build: HTTP API, JWT authorizer, routes, permission, throttling, optional
+- [x] T4 — Terraform and build: HTTP API, JWT authorizer, routes, permission, throttling, optional
   custom domain; remove the Function URL and the bearer secret; `lambda/bootstrap`, `deploy.sh`,
   the deploy role. — AC-2, AC-3, AC-6
-- [ ] T5 — Docs, website, diagrams and ARCHITECTURE updates; `scripts/check-full.sh` where its tools exist.
-- [ ] T6 — Apply on AWS with admin credentials, turn "Assignment required" on, then check AC-1 to
+- [x] T5 — Docs, website, diagrams and ARCHITECTURE updates; `scripts/check-full.sh` where its tools exist.
+- [x] T6 — Apply on AWS with admin credentials, turn "Assignment required" on, then check AC-1 to
   AC-7 and update the facts.
 
 ## Out of scope

@@ -18,7 +18,7 @@ MCP clients then discover the login through the `/.well-known` URLs. VS Code log
 `Could not fetch resource metadata` and then `Discovered authorization server metadata at
 <base>/.well-known/oauth-authorization-server`. The Claude Code and VS Code logins still complete.
 
-The deployment no longer uses a Function URL: an API Gateway HTTP API replaced it, so this describes the earlier setup and explains why clients today find the login through `/.well-known`. What the gateway does with `WWW-Authenticate` is not verified here.
+The deployment no longer uses a Function URL: an API Gateway HTTP API replaced it, so this describes the earlier setup and explains why clients today find the login through `/.well-known`. The gateway does not remap `WWW-Authenticate` but sends no `resource_metadata`: see [api-gateway-jwt-authorizer-401-sends-www-authenticate-without-resource-metadata.md](api-gateway-jwt-authorizer-401-sends-www-authenticate-without-resource-metadata.md).
 
 ## Why it matters
 
