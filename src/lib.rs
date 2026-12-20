@@ -380,13 +380,15 @@ pub fn build_router(
     if let Some(refresher) = refresher {
         protected = protected.route_layer(middleware::from_fn_with_state(refresher, refresh));
     }
-    let oauth = match config.entra {
-        Some(entra) => Some(oauth::routes(
-            Arc::new(Entra::new(entra)?),
-            allowed_hosts.clone(),
-        )),
-        None => None,
-    };
+    let oauth = config
+        .entra
+        .map(|entra| {
+            Ok::<_, anyhow::Error>(oauth::routes(
+                Arc::new(Entra::new(entra)?),
+                allowed_hosts.clone(),
+            ))
+        })
+        .transpose()?;
     let protected = protected
         .route_layer(middleware::from_fn(record_caller))
         .route_layer(middleware::from_fn_with_state(
