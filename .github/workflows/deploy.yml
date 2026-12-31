@@ -19,7 +19,27 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # A newer push supersedes older runs still waiting for approval, so nobody
+  # has to cancel them by hand. Runs already applying are never touched.
+  cancel-superseded:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          gh api "repos/$REPO/actions/workflows/deploy.yml/runs?status=waiting&per_page=100" \
+            --jq ".workflow_runs[] | select(.run_number < $RUN_NUMBER) | .id" |
+          while read -r id; do
+            echo "Cancelling superseded run $id"
+            gh api -X POST "repos/$REPO/actions/runs/$id/cancel" || true
+          done
+
   deploy:
+    needs: cancel-superseded
     runs-on: ubuntu-latest
     environment: production
     env:
