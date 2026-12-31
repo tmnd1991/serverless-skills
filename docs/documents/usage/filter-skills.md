@@ -28,7 +28,7 @@ To take a skill set and leave one skill out, add the set and subtract the skill:
 (`@backend,!git-*`) or a skill set (`@backend,@ops,!@ops` is just `backend`).
 
 Skills that are not chosen are left out of `skills/list` and `resources/list`, and reading them
-answers as if they didn't exist. A request only chooses among what the server serves: skills a
+answers as if they didn't exist. A directory read of `skill://` lists only the chosen skills. A request only chooses among what the server serves: skills a
 [skill set manifest](skill-set-manifest.md) leaves out stay out.
 
 Errors are `-32602`: an invalid glob (or an empty `!`), an unknown or not yet loaded skill set
