@@ -413,6 +413,29 @@ async fn several_skillsets_are_served_together_and_selected_by_name() {
     assert_eq!(listed["result"]["resources"].as_array().unwrap().len(), 1);
 }
 
+#[tokio::test]
+async fn the_skill_root_is_a_directory_and_the_server_says_how_to_discover_skills() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_set(tmp.path(), "one", &["git"]);
+    let base = spawn_server_at(tmp.path()).await;
+
+    let root = call(
+        &base,
+        "",
+        "resources/directory/read",
+        json!({"uri": "skill://"}),
+    )
+    .await;
+    let entry = &root["result"]["resources"][0];
+    assert_eq!(entry["uri"], "skill://git", "{root}");
+    assert_eq!(entry["name"], "git");
+    assert_eq!(entry["mimeType"], "inode/directory");
+
+    let discovered = call(&base, "", "server/discover", json!({})).await;
+    let instructions = discovered["result"]["instructions"].as_str().unwrap();
+    assert!(instructions.contains("`resources/list`"), "{discovered}");
+}
+
 #[test]
 fn overlapping_skillsets_fail_the_load() {
     let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());

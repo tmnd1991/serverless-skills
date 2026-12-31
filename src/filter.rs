@@ -7,13 +7,19 @@
 //! parameter a client sees everything. This chooses what a client sees; it is
 //! not authorization, since anyone holding the token can drop the parameter.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{BTreeSet, HashMap},
+    sync::Arc,
+};
 
 use axum::{extract::Query, http::request::Parts};
 use globset::{Glob, GlobSet, GlobSetBuilder};
+use percent_encoding::percent_decode_str;
 use rmcp::{
     ErrorData,
-    model::{ReadResourceDirectoryResult, ReadResourceResult, Resource, Skill},
+    model::{
+        DIRECTORY_MIME_TYPE, ReadResourceDirectoryResult, ReadResourceResult, Resource, Skill,
+    },
 };
 
 use crate::{catalog::Snapshot, keys::is_selectable};
@@ -244,16 +250,14 @@ impl Visible {
         self.snapshot.sets[set].catalog.read_resource(uri)
     }
 
-    /// `resources/directory/read` for a directory of a visible skill.
+    /// `resources/directory/read` for a directory of a visible skill, or for
+    /// a level above visible skills, up to the root `skill://`.
     pub(crate) fn read_directory(
         &self,
         uri: &str,
     ) -> Result<ReadResourceDirectoryResult, ErrorData> {
         let Some(set) = self.owner_of(uri) else {
-            return Err(ErrorData::invalid_params(
-                format!("not a directory: {uri}"),
-                None,
-            ));
+            return self.read_prefix(uri);
         };
         let mut dir = self.snapshot.sets[set]
             .catalog
@@ -261,6 +265,39 @@ impl Visible {
         // A skill directory may contain a nested (possibly hidden) skill.
         dir.resources.retain(|r| self.owner_of(&r.uri) == Some(set));
         Ok(dir)
+    }
+
+    /// The directories directly under `uri` that lead to a visible skill. No
+    /// skill set's catalog has these levels, since they span all of them.
+    fn read_prefix(&self, uri: &str) -> Result<ReadResourceDirectoryResult, ErrorData> {
+        const ROOT: &str = "skill://";
+        let prefix = if uri == ROOT {
+            ROOT.to_owned()
+        } else {
+            format!("{uri}/")
+        };
+        let children: BTreeSet<&str> = self
+            .skills
+            .iter()
+            .filter_map(|skill| skill.uri.strip_suffix("/SKILL.md")?.strip_prefix(&prefix))
+            .filter_map(|rest| rest.split('/').next())
+            .collect();
+        // The root exists even when the request sees no skill.
+        if children.is_empty() && uri != ROOT {
+            return Err(ErrorData::invalid_params(
+                format!("not a directory: {uri}"),
+                None,
+            ));
+        }
+        let resources = children
+            .into_iter()
+            .map(|segment| {
+                let name = percent_decode_str(segment).decode_utf8_lossy();
+                Resource::new(format!("{prefix}{segment}"), name)
+                    .with_mime_type(DIRECTORY_MIME_TYPE)
+            })
+            .collect();
+        Ok(ReadResourceDirectoryResult::with_all_items(resources))
     }
 
     /// The `SKILL.md` resource of every visible skill, ordered by URI.
@@ -512,5 +549,50 @@ mod tests {
         let v = Visible::new(catalog.snapshot(), None).unwrap();
         assert_eq!(v.skillset_of("skill://x/SKILL.md"), Some("two"));
         assert_eq!(v.resources().len(), 2);
+    }
+
+    fn listed(visible: &Visible, uri: &str) -> Vec<String> {
+        let dir = visible.read_directory(uri).unwrap();
+        dir.resources.into_iter().map(|r| r.uri).collect()
+    }
+
+    #[test]
+    fn the_root_lists_the_visible_skills_of_every_skillset() {
+        let (_keep, catalog) = two();
+        let all = Visible::new(catalog.snapshot(), None).unwrap();
+        assert_eq!(
+            listed(&all, "skill://"),
+            [
+                "skill://aws",
+                "skill://aws-x",
+                "skill://git",
+                "skill://hello"
+            ]
+        );
+        let filter = RequestFilter::parse("@one,!git").unwrap();
+        let one = Visible::new(catalog.snapshot(), Some(filter)).unwrap();
+        assert_eq!(listed(&one, "skill://"), ["skill://aws"]);
+        let filter = RequestFilter::parse("zzz*").unwrap();
+        let none = Visible::new(catalog.snapshot(), Some(filter)).unwrap();
+        assert!(listed(&none, "skill://").is_empty());
+    }
+
+    #[test]
+    fn a_prefix_of_visible_skills_is_a_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_skill(&tmp.path().join("team"), "a");
+        write_skill(&tmp.path().join("team"), "b");
+        write_skill(&tmp.path().join("other"), "c");
+        write_manifest(tmp.path(), "s", Some("['!c']"));
+        let catalog = Catalog::from_dirs(&[tmp.path().into()], &limits(false)).unwrap();
+        let v = Visible::new(catalog.snapshot(), None).unwrap();
+        assert_eq!(listed(&v, "skill://"), ["skill://team"]);
+        assert_eq!(
+            listed(&v, "skill://team"),
+            ["skill://team/a", "skill://team/b"]
+        );
+        for uri in ["skill://other", "skill://tea", "skill://team/", "bundle://"] {
+            assert!(v.read_directory(uri).is_err(), "{uri} was listed");
+        }
     }
 }

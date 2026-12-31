@@ -91,6 +91,9 @@ impl ServerHandler for SkillServer {
             env!("CARGO_PKG_NAME"),
             format!("{}+{GIT_SHA}", env!("CARGO_PKG_VERSION")),
         ))
+        .with_instructions(
+            "To discover skills, use `resources/list`. Each skill is at `skill://<name>/SKILL.md`.",
+        )
     }
 
     async fn list_skills(

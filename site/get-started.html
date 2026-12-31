@@ -237,7 +237,7 @@ curl -i -X POST "$URL"   # expected: 401 (unverified, spike T1)</code></pre>
           <p>Claude Code opens the browser for the Entra login on first use.</p>
 
           <h3>Choose skills per project</h3>
-          <p><code>?skills=</code> takes comma-separated tokens, and each one adds: <code>@backend</code> adds a skill set, <code>simplify</code> or <code>git-*</code> adds skills from every skill set. A <code>!</code> token removes, and applies last. Without the parameter, the project sees every skill. Skills not chosen are left out of <code>skills/list</code> and <code>resources/list</code>. An invalid pattern or an unknown skill set returns <code>-32602</code>. The filter is a convenience, not access control: anyone who can log in can drop the parameter. <a href="skillsets.html#choose">Try it on the skill sets page</a>.</p>
+          <p><code>?skills=</code> takes comma-separated tokens, and each one adds: <code>@backend</code> adds a skill set, <code>simplify</code> or <code>git-*</code> adds skills from every skill set. A <code>!</code> token removes, and applies last. Without the parameter, the project sees every skill. Skills not chosen are left out of <code>skills/list</code>, <code>resources/list</code> and the listing of <code>skill://</code>. An invalid pattern or an unknown skill set returns <code>-32602</code>. The filter is a convenience, not access control: anyone who can log in can drop the parameter. <a href="skillsets.html#choose">Try it on the skill sets page</a>.</p>
 
           <h3>Allow skill downloads without a prompt</h3>
           <p>A skill with files makes the agent run a <code>curl</code> and <code>tar</code> command. To skip the permission prompt for every skill, allow both commands once in <code>.claude/settings.json</code>:</p>
@@ -388,7 +388,7 @@ entra_scope     = "api://&lt;api client id&gt;/skills.read"</code></pre>
             <table class="ref">
               <thead><tr><th scope="col">Route</th><th scope="col">Access</th><th scope="col">Purpose</th></tr></thead>
               <tbody>
-                <tr><td><code>ANY /mcp</code></td><td>Entra token with the scope</td><td>MCP: <code>skills/list</code>, <code>skills/get</code>, <code>resources/list</code>, <code>resources/read</code>, <code>resources/directory/read</code>.</td></tr>
+                <tr><td><code>ANY /mcp</code></td><td>Entra token with the scope</td><td>MCP: <code>skills/list</code>, <code>skills/get</code>, <code>resources/list</code>, <code>resources/read</code>, <code>resources/directory/read</code> (also lists <code>skill://</code>).</td></tr>
                 <tr><td><code>GET /bundle/{name}</code></td><td>Signed URL</td><td>A skill’s files as <code>tar.gz</code>.</td></tr>
                 <tr><td><code>GET /healthz</code></td><td>Open</td><td>Health check. The Lambda Web Adapter waits for it.</td></tr>
                 <tr><td><code>GET /version</code></td><td>Open</td><td>Git SHA of the build. With <code>Accept: application/json</code>, also the loaded and pending skill sets.</td></tr>
