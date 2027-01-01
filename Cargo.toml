@@ -33,7 +33,7 @@ unicode-normalization = "0.1"
 percent-encoding = "2"
 yaml_serde = "0.10.7"
 # Needed by the code build.rs generates from schemas/skillset.v1.schema.json.
-regress = "0.12"
+regress = "0.13"
 json-serde = "1.1.1"
 serde_path_to_error = "0.1.20"
 serde = { version = "1.0.229", features = ["derive"] }
