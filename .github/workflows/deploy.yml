@@ -13,11 +13,6 @@ permissions:
   contents: read
   id-token: write # OIDC token for configure-aws-credentials
 
-concurrency:
-  group: deploy-production
-  # Do not stop a running apply: it can leave the state locked.
-  cancel-in-progress: false
-
 jobs:
   # A newer push supersedes older runs still waiting for approval, so nobody
   # has to cancel them by hand. Runs already applying are never touched.
@@ -40,6 +35,13 @@ jobs:
 
   deploy:
     needs: cancel-superseded
+    # Job level, not workflow level: a workflow-level group holds a whole new
+    # run back while an older one waits for approval, so cancel-superseded
+    # would never get to run.
+    concurrency:
+      group: deploy-production
+      # Do not stop a running apply: it can leave the state locked.
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     environment: production
     env:
