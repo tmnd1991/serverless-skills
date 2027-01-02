@@ -1,3 +1,5 @@
+<img src="site/assets/favicon.svg" alt="serverless-skills logo: a lambda wearing a martial arts belt" width="112">
+
 # serverless-skills
 
 An MCP server in Rust ([rmcp](https://github.com/modelcontextprotocol/rust-sdk)) that serves a

@@ -1,7 +1,12 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="16" fill="#20284d"/>
-  <rect x="14" y="17" width="10" height="10" rx="5" fill="#00acc4"/>
-  <rect x="28" y="19" width="22" height="6" rx="3" fill="#6cdce0"/>
-  <rect x="14" y="37" width="10" height="10" rx="5" fill="#00acc4"/>
-  <rect x="28" y="39" width="16" height="6" rx="3" fill="#6cdce0"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <rect width="256" height="256" rx="60" fill="#20284d"/>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <!-- Lambda in a fighting stance -->
+    <path d="M66 48h8c15 0 23 8 29 21l50 112c8 18 16 25 30 25h5M113 124 68 206" stroke="#fff" stroke-width="34"/>
+    <!-- Belt: gap, band, two tails, knot -->
+    <path d="M46 154 154 106" stroke="#20284d" stroke-width="42" stroke-linecap="butt"/>
+    <path d="M95 132 136 114" stroke="#00acc4" stroke-width="26"/>
+    <path d="M140 112C164 88 182 104 210 74M140 112C168 112 174 138 206 132" stroke="#6cdce0" stroke-width="20" stroke-linecap="butt"/>
+    <circle cx="140" cy="112" r="18" fill="#6cdce0"/>
+  </g>
 </svg>
