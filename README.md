@@ -1,3 +1,5 @@
+<img src="site/assets/favicon.svg" alt="serverless-skills logo: a game cartridge shaped like a skill file, plugged into a console" width="112">
+
 # serverless-skills
 
 [![Deploy](https://github.com/tmnd1991/serverless-skills/actions/workflows/deploy.yml/badge.svg?branch=main)](https://github.com/tmnd1991/serverless-skills/actions/workflows/deploy.yml)

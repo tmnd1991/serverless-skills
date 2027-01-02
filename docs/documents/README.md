@@ -1,3 +1,5 @@
+<img src="../../site/assets/favicon.svg" alt="serverless-skills logo: a game cartridge shaped like a skill file, plugged into a console" width="80">
+
 # Documents
 
 Index of document corpora. Read it to select a corpus, then descend into its `README.md`.
