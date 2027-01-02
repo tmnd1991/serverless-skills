@@ -1,3 +1,5 @@
+<img src="../site/assets/favicon.svg" alt="serverless-skills logo: a game cartridge shaped like a skill file, plugged into a console" width="80">
+
 # serverless-skills Architecture
 
 C4 description of the serverless-skills. Read it before you change structure, boundaries or

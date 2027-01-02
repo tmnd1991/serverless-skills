@@ -1,4 +1,4 @@
-<img src="site/assets/favicon.svg" alt="serverless-skills logo: a skill file on a game cartridge, plugged into a console" width="112">
+<img src="site/assets/favicon.svg" alt="serverless-skills logo: a game cartridge shaped like a skill file, plugged into a console" width="112">
 
 # serverless-skills
 
