@@ -1,12 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
-  <rect width="256" height="256" rx="60" fill="#20284d"/>
-  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
-    <!-- Lambda in a fighting stance -->
-    <path d="M66 48h8c15 0 23 8 29 21l50 112c8 18 16 25 30 25h5M113 124 68 206" stroke="#fff" stroke-width="34"/>
-    <!-- Belt: gap, band, two tails, knot -->
-    <path d="M46 154 154 106" stroke="#20284d" stroke-width="42" stroke-linecap="butt"/>
-    <path d="M95 132 136 114" stroke="#00acc4" stroke-width="26"/>
-    <path d="M140 112C164 88 182 104 210 74M140 112C168 112 174 138 206 132" stroke="#6cdce0" stroke-width="20" stroke-linecap="butt"/>
-    <circle cx="140" cy="112" r="18" fill="#6cdce0"/>
-  </g>
+<defs><clipPath id="t"><rect width="256" height="256" rx="60"/></clipPath></defs>
+<g clip-path="url(#t)"><rect width="256" height="256" fill="#20284d"/>
+<g transform="translate(0 -22)"><path d="M24 112C24 78 40 64 70 59Q128 48 186 59C216 64 232 78 232 112V186a10 10 0 0 1-10 10H210V204a8 8 0 0 1-8 8H54a8 8 0 0 1-8-8V196H34a10 10 0 0 1-10-10z" fill="#6cdce0" /><path d="M46 108V176M210 108V176" fill="none" stroke="#00acc4" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/><path d="M80 70H156L188 100V160a9 9 0 0 1-9 9H77a9 9 0 0 1-9-9V82a12 12 0 0 1 12-12z" fill="#fff" /><path d="M156 70V91a9 9 0 0 0 9 9H188z" fill="#00acc4" /><path d="M84.8 87.0H105.0M83.0 95.4H103.2M91.8 80L87.8 102M100.2 80L96.2 102" fill="none" stroke="#00acc4" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M82.2 129.2H89.7Q89.8 130.5 90.5 131.1Q91.2 131.7 92.2 131.7Q93.2 131.7 93.8 131.2Q94.4 130.8 94.4 129.9Q94.4 128.8 93.4 128.2Q92.4 127.6 90.1 126.8Q87.6 126 86.1 125.2Q84.6 124.5 83.4 123Q82.3 121.5 82.3 119.1Q82.3 116.7 83.5 115Q84.7 113.3 86.9 112.4Q89 111.5 91.7 111.5Q96.1 111.5 98.7 113.5Q101.4 115.6 101.5 119.3H93.9Q93.9 118.1 93.2 117.6Q92.6 117 91.6 117Q90.8 117 90.3 117.5Q89.8 117.9 89.8 118.8Q89.8 119.5 90.3 120Q90.9 120.5 91.7 120.9Q92.5 121.3 94.1 121.8Q96.5 122.7 98.1 123.5Q99.6 124.3 100.7 125.7Q101.9 127.2 101.9 129.4Q101.9 131.6 100.7 133.4Q99.6 135.2 97.5 136.2Q95.4 137.2 92.5 137.2Q88.1 137.2 85.3 135.2Q82.5 133.1 82.2 129.2ZM120 137 112.1 126V137H105.1V111.9H112.1V122.7L119.9 111.9H128L118.7 124.1L128.4 137ZM138 111.9V137H131V111.9ZM149 131.7H156.8V137H142V111.9H149ZM166.5 131.7H174.3V137H159.5V111.9H166.5Z" fill="#20284d" /><path d="M85 153H150" fill="none" stroke="#00acc4" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/></g>
+<path d="M0 190C0 178 10 172 22 172H234C246 172 256 178 256 190V256H0z" fill="#00acc4" /><path d="M36 172H220" fill="none" stroke="#20284d" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/><circle cx="65" cy="217" r="13" fill="#20284d"/><circle cx="65" cy="217" r="5" fill="#6cdce0"/><circle cx="107" cy="217" r="13" fill="#20284d"/><circle cx="107" cy="217" r="5" fill="#6cdce0"/><circle cx="149" cy="217" r="13" fill="#20284d"/><circle cx="149" cy="217" r="5" fill="#6cdce0"/><circle cx="191" cy="217" r="13" fill="#20284d"/><circle cx="191" cy="217" r="5" fill="#6cdce0"/></g>
 </svg>
